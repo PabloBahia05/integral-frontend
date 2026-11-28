@@ -32,6 +32,18 @@ const LINEA_FIJA_PLACARD = "15";
 // "Producto", que puede diferir) solo como respaldo. Para ítems de placard,
 // donde articulo es un texto compuesto que no existe en el catálogo, el
 // match cae al respaldo por nombreart como antes.
+// Línea fija del ítem (lineaFija): el ítem se cotiza SIEMPRE con esa línea del
+// catálogo, sin importar las líneas del Encabezado (ej. módulos importados de
+// obra con la línea elegida por ambiente). Las columnas siguen siendo las del
+// Encabezado; todas toman el precio de la línea fija. Placard cae a la línea 15
+// si la línea fija no tiene precio, igual que siempre.
+const precioLineaFija = (art, fila, esPlacard) => {
+  if (!art || fila?.lineaFija == null || fila.lineaFija === "") return null;
+  let b = art.precios?.[String(fila.lineaFija)];
+  if ((b == null || b === "") && esPlacard) b = art.precios?.[LINEA_FIJA_PLACARD];
+  return b == null || b === "" ? null : b;
+};
+
 const buscarArticuloDeFila = (mapa, fila) =>
   (fila?.articulo ? buscarArticuloNormalizado(mapa, fila.articulo) : undefined) ??
   (fila?.nombreart ? buscarArticuloNormalizado(mapa, fila.nombreart) : undefined);
@@ -815,6 +827,19 @@ export default function useCocinaPlacard({
     const art = buscarArticuloDeFila(mapaArticulos, fila);
     if (!art) return fila; // artículo ya no existe / cambió de nombre en la BD: no tocar
 
+    // Línea fija: todas las columnas y el precioBase salen de esa línea
+    if (fila.lineaFija != null && fila.lineaFija !== "") {
+      const fijo = precioLineaFija(art, fila, false); // sin precio en la línea fija: queda como está
+      if (fijo == null) return fila;
+      let nf = fila;
+      if (fila.preciosBase?.length) {
+        const cambio = fila.preciosBase.some((pb) => String(pb.precioBase) !== String(fijo));
+        if (cambio) nf = { ...nf, preciosBase: fila.preciosBase.map((pb) => ({ ...pb, precioBase: fijo })) };
+      }
+      if (String(fila.precioBase ?? "") !== String(fijo)) nf = { ...nf, precioBase: fijo };
+      return nf;
+    }
+
     let nuevaFila = fila;
 
     if (fila.preciosBase && fila.preciosBase.length > 0) {
@@ -1089,6 +1114,9 @@ export default function useCocinaPlacard({
           alto: f.alto ?? null,
           profundidad: f.profundidad ?? null,
           codartint: f.codartint ?? null,
+          // línea fija del ítem (ver precioLineaFija): se guarda en
+          // tabla_presupuestos.linea_fija para que sobreviva al reabrir
+          lineaFija: f.lineaFija ?? null,
         })),
       );
 
@@ -1175,6 +1203,14 @@ export default function useCocinaPlacard({
           pctNuevos[slot] = pctHeredado;
         }
         let precioBase = art?.precios?.[String(l.linea)] ?? "";
+        if (fila.lineaFija != null && fila.lineaFija !== "") {
+          // línea fija: no importa qué línea tenga la columna, el precio es el de la línea fija
+          precioBase =
+            precioLineaFija(art, fila, esPlacard) ??
+            actuales.find((pb) => tienePrecio(pb))?.precioBase ??
+            fila.precioBase ??
+            "";
+        }
         if (esPlacard && (precioBase == null || precioBase === "")) {
           const p15 = art?.precios?.[LINEA_FIJA_PLACARD];
           precioBase = p15 != null && p15 !== "" ? p15 : "";
