@@ -118,6 +118,7 @@ const aPendiente = (m, obra) => ({
   destinoManual: false,
   nota: m.fuente_medida ?? "",
   producto: null,
+  linea: m.linea ?? null,
 });
 
 // ───────────────────────── estilos ─────────────────────────
@@ -258,24 +259,33 @@ function ModalImportar({ onCerrar, onCargar, pendientes, yaPasados }) {
 }
 
 // ───────────────────────── buscador de producto (por fila) ─────────────────────────
-function BuscadorProducto({ fila, listas, cargando, precioDe, onElegir, onQuitar, onCopiar, haySeleccion }) {
+function BuscadorProducto({ fila, listas, cargando, precioDe, onElegir, onQuitar, onCopiar, haySeleccion, onCopiarIguales, cantIguales }) {
   const [q, setQ] = useState("");
   const [abierto, setAbierto] = useState(false);
 
   if (fila.producto) {
-    const pr = precioDe(fila.producto, fila.destino);
+    const pr = precioDe(fila.producto, fila.destino, fila.linea);
     return (
       <div style={{ fontSize: 12 }}>
         <div style={{ fontWeight: 600, color: "#0a3a5c" }}>{fila.producto.articulo}</div>
         <div style={{ color: pr.sinPrecio ? "#b71c1c" : "#2e7d32" }}>
-          {pr.sinPrecio ? `Sin precio en línea ${pr.linea ?? "(no hay líneas activas)"}` : `${pesos(pr.precio)} c/u`}
+          {pr.sinPrecio ? `Sin precio en línea ${pr.linea ?? "(elegí la línea del ambiente)"}` : `${pesos(pr.precio)} c/u · línea ${pr.linea}`}
         </div>
         <button onClick={onQuitar} style={{ fontSize: 11, marginRight: 4 }} title="Quitar el producto (pasa con precio 0)">
           ✕ Cambiar
         </button>
         {haySeleccion && (
-          <button onClick={onCopiar} style={{ fontSize: 11 }} title="Pone este mismo producto en las filas tildadas de esta solapa">
+          <button onClick={onCopiar} style={{ fontSize: 11, marginRight: 4 }} title="Pone este mismo producto en las filas tildadas de esta solapa">
             ⇣ A los tildados
+          </button>
+        )}
+        {cantIguales > 0 && (
+          <button
+            onClick={onCopiarIguales}
+            style={{ fontSize: 11 }}
+            title={`Pone este mismo producto en los otros ${cantIguales} pendiente(s) que se llaman "${fila.nombre}" (todas las solapas)`}
+          >
+            ⇣ A los que se llaman igual ({cantIguales})
           </button>
         )}
       </div>
@@ -327,7 +337,7 @@ function BuscadorProducto({ fila, listas, cargando, precioDe, onElegir, onQuitar
           )}
           {res.length === 0 && <div style={{ padding: "4px 8px", color: "#999" }}>{cargando ? "Cargando…" : "Sin resultados"}</div>}
           {res.map((a, i) => {
-            const pr = precioDe(a, fila.destino);
+            const pr = precioDe(a, fila.destino, fila.linea);
             return (
               <div
                 key={`${a.articulo}-${i}`}
@@ -358,7 +368,7 @@ function BuscadorProducto({ fila, listas, cargando, precioDe, onElegir, onQuitar
 }
 
 // ───────────────────────── tabla de pendientes de una familia ─────────────────────────
-function TablaPendientes({ titulo, filas, seleccion, setSeleccion, cambiar, yaPasados, listas, cargando, precioDe, copiarProducto }) {
+function TablaPendientes({ titulo, filas, seleccion, setSeleccion, cambiar, yaPasados, listas, cargando, precioDe, copiarProducto, copiarAIguales, contarIguales }) {
   if (!filas.length) return null;
   const todas = filas.every((f) => seleccion[f.uid]);
   return (
@@ -409,6 +419,8 @@ function TablaPendientes({ titulo, filas, seleccion, setSeleccion, cambiar, yaPa
                     onQuitar={() => cambiar(f.uid, { producto: null })}
                     onCopiar={() => copiarProducto(f.producto, f.uid)}
                     haySeleccion={filas.some((x) => seleccion[x.uid] && x.uid !== f.uid)}
+                    onCopiarIguales={() => copiarAIguales(f)}
+                    cantIguales={contarIguales(f)}
                   />
                 </td>
                 <td style={{ ...td, minWidth: 200 }}>
@@ -457,7 +469,8 @@ function TablaPendientes({ titulo, filas, seleccion, setSeleccion, cambiar, yaPa
 //   authFetch, api  para traer el catálogo (/articulos/por-familia)
 //   lineasActivas   líneas del encabezado (el precio que se muestra es el de la primera)
 //   aplicarPorcentaje  % de la lista de precios activa
-export default function PanelImportados({ tab, pendientes, setPendientes, yaPasados, onPasar, authFetch, api, lineasActivas = [], aplicarPorcentaje }) {
+//   lineasBD        todas las líneas de precios (columna linea de articulos): opciones de "Línea por ambiente"
+export default function PanelImportados({ tab, pendientes, setPendientes, yaPasados, onPasar, authFetch, api, lineasActivas = [], lineasBD = [], aplicarPorcentaje }) {
   const [modal, setModal] = useState(false);
   const [seleccion, setSeleccion] = useState({});
   const [aviso, setAviso] = useState("");
@@ -485,10 +498,40 @@ export default function PanelImportados({ tab, pendientes, setPendientes, yaPasa
   const cargandoCatalogo = Object.keys(FAMILIA_BD).some((k) => !listas[k]);
 
   const lineaPrincipal = lineasActivas[0]?.linea ?? null;
-  const precioDe = (prod, destino) => {
-    const base = lineaPrincipal != null ? precioBaseProducto(prod, destino, lineaPrincipal) : "";
+  // Precio con la línea del ambiente de la fila; si el ambiente no tiene línea, la primera del Encabezado
+  const precioDe = (prod, destino, lineaFila) => {
+    const linea = lineaFila != null && String(lineaFila) !== "" ? String(lineaFila) : lineaPrincipal;
+    const base = linea != null ? precioBaseProducto(prod, destino, linea) : "";
     const sinPrecio = !(parseFloat(base) > 0);
-    return { linea: lineaPrincipal, sinPrecio, precio: sinPrecio ? 0 : aplicarPorcentaje ? aplicarPorcentaje(base) : base };
+    return { linea, sinPrecio, precio: sinPrecio ? 0 : aplicarPorcentaje ? aplicarPorcentaje(base) : base };
+  };
+
+  // Opciones de línea: valores distintos de la columna linea de articulos (vienen como texto/número o como objeto)
+  const lineasOpc = [
+    ...new Set(
+      (lineasBD ?? [])
+        .map((x) => (x != null && typeof x === "object" ? (x.linea ?? x.LINEA ?? x.Linea ?? null) : x))
+        .filter((v) => v != null && String(v).trim() !== "" && !String(v).startsWith("["))
+        .map((v) => String(v).trim()),
+    ),
+  ].sort((a, b) => (Number(a) - Number(b)) || a.localeCompare(b));
+  // Ambientes de esta solapa y la línea que tiene cada uno ("" = la del Encabezado, null = distintas)
+  const ambientesSolapa = [...new Set(pendientes.filter((f) => DESTINOS[f.destino]?.tab === tab).map((f) => f.ambiente || "(sin ambiente)"))];
+  const lineaDeAmbiente = (amb) => {
+    const ls = [...new Set(pendientes.filter((f) => (f.ambiente || "(sin ambiente)") === amb).map((f) => (f.linea == null ? "" : String(f.linea))))];
+    return ls.length === 1 ? ls[0] : null;
+  };
+  // La línea se pone a TODOS los pendientes de ese ambiente (en todas las solapas)
+  const ponerLineaAmbiente = (amb, linea) =>
+    setPendientes((prev) => prev.map((f) => ((f.ambiente || "(sin ambiente)") === amb ? { ...f, linea: linea === "" ? null : linea } : f)));
+
+  // "Los que se llaman igual": mismo nombre de mueble (sin mayúsculas ni tildes), en cualquier solapa
+  const mismoNombre = (a, b) => normalizar(a.nombre) !== "" && normalizar(a.nombre) === normalizar(b.nombre);
+  const contarIguales = (f) => (f.producto ? pendientes.filter((x) => x.uid !== f.uid && mismoNombre(x, f)).length : 0);
+  const copiarAIguales = (f) => {
+    const n = contarIguales(f);
+    setPendientes((prev) => prev.map((x) => (x.uid !== f.uid && mismoNombre(x, f) ? { ...x, producto: f.producto } : x)));
+    setAviso(`Producto "${f.producto.articulo}" puesto en ${n} fila(s) que se llaman "${f.nombre}".`);
   };
 
   const deEstaSolapa = pendientes.filter((f) => DESTINOS[f.destino]?.tab === tab);
@@ -504,7 +547,13 @@ export default function PanelImportados({ tab, pendientes, setPendientes, yaPasa
     setAviso(`Producto "${producto.articulo}" puesto en ${destinoUids.size} fila(s).`);
   };
 
-  const cargar = (nuevas) => {
+  const cargar = (nuevasIn) => {
+    // Reimportar no pierde lo ya elegido: producto y línea del pendiente que ya estaba (mismo módulo), o la línea que ya tiene ese ambiente
+    const nuevas = nuevasIn.map((f) => {
+      const ya = pendientes.find((p) => p.uid === f.uid);
+      const lineaAmb = pendientes.find((p) => p.ambiente === f.ambiente && p.linea != null)?.linea ?? null;
+      return { ...f, producto: ya?.producto ?? f.producto ?? null, linea: ya?.linea ?? f.linea ?? lineaAmb };
+    });
     setPendientes((prev) => {
       const uids = new Set(nuevas.map((f) => f.uid));
       return [...prev.filter((p) => !uids.has(p.uid)), ...nuevas];
@@ -548,7 +597,7 @@ export default function PanelImportados({ tab, pendientes, setPendientes, yaPasa
     setPendientes((prev) => prev.filter((p) => !uids.has(p.uid)));
     setSeleccion({});
     const sinProducto = limpias.filter((f) => !f.producto).length;
-    const sinPrecio = limpias.filter((f) => f.producto && precioDe(f.producto, f.destino).sinPrecio).length;
+    const sinPrecio = limpias.filter((f) => f.producto && precioDe(f.producto, f.destino, f.linea).sinPrecio).length;
     setAviso(
       `${limpias.length} módulo(s) guardados en la solapa y pasados a presupuesto.` +
         (sinProducto ? ` ${sinProducto} sin producto quedaron en $0.` : "") +
@@ -600,8 +649,38 @@ export default function PanelImportados({ tab, pendientes, setPendientes, yaPasa
       )}
 
       {deEstaSolapa.length > 0 && errorCatalogo && <p style={{ fontSize: 12, color: "#b71c1c", margin: "6px 0 0" }}>{errorCatalogo}</p>}
-      {deEstaSolapa.length > 0 && lineaPrincipal == null && (
-        <p style={{ fontSize: 12, color: "#b71c1c", margin: "6px 0 0" }}>No hay líneas activas en el Encabezado: los productos van a pasar sin precio.</p>
+      {deEstaSolapa.length > 0 && (
+        <div style={{ margin: "10px 0 0", padding: "8px 10px", background: "#fff", border: "1px solid #c8dae8", borderRadius: 6 }}>
+          <div style={{ fontSize: 12, fontWeight: 700, color: "#0a3a5c", marginBottom: 6 }}>
+            Línea por ambiente <span style={{ fontWeight: 400, color: "#777" }}>(con qué línea de precios se cotizan los muebles de cada ambiente; queda guardada en cada ítem)</span>
+          </div>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "6px 16px" }}>
+            {ambientesSolapa.map((amb) => {
+              const l = lineaDeAmbiente(amb);
+              return (
+                <label key={amb} style={{ fontSize: 12, display: "flex", alignItems: "center", gap: 6 }}>
+                  <span style={{ minWidth: 110 }}>{amb}</span>
+                  <select
+                    value={l ?? "__varias"}
+                    onChange={(e) => ponerLineaAmbiente(amb, e.target.value)}
+                    style={{ fontSize: 12, color: l === "" ? "#888" : "#0a3a5c" }}
+                  >
+                    {l === null && <option value="__varias" disabled>distintas</option>}
+                    <option value="">{lineaPrincipal != null ? `Encabezado (línea ${lineaPrincipal})` : "Encabezado (sin línea)"}</option>
+                    {lineasOpc.map((o) => (
+                      <option key={o} value={o}>Línea {o}</option>
+                    ))}
+                  </select>
+                </label>
+              );
+            })}
+          </div>
+          {lineaPrincipal == null && deEstaSolapa.some((f) => f.linea == null) && (
+            <div style={{ fontSize: 12, color: "#b71c1c", marginTop: 6 }}>
+              No hay líneas activas en el Encabezado: los ambientes que quedan en "Encabezado" van a pasar sin precio. Elegiles una línea.
+            </div>
+          )}
+        </div>
       )}
 
       {familias.map((fam) => (
@@ -617,6 +696,8 @@ export default function PanelImportados({ tab, pendientes, setPendientes, yaPasa
           cargando={cargandoCatalogo}
           precioDe={precioDe}
           copiarProducto={copiarProducto}
+          copiarAIguales={copiarAIguales}
+          contarIguales={contarIguales}
         />
       ))}
 
