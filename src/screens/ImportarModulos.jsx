@@ -119,6 +119,8 @@ const aPendiente = (m, obra) => ({
   nota: m.fuente_medida ?? "",
   producto: null,
   linea: m.linea ?? null,
+  // texto que queda escrito en el filtro de producto (ej. "cajonera 2"): el JSON sugiere qué buscar
+  buscar: m.producto_buscar ?? "",
 });
 
 // ───────────────────────── estilos ─────────────────────────
@@ -137,7 +139,7 @@ const btn = (fondo, activo = true) => ({
 });
 
 // ───────────────────────── modal de importación ─────────────────────────
-function ModalImportar({ onCerrar, onCargar, pendientes, yaPasados }) {
+function ModalImportar({ onCerrar, onCargar, pendientes, yaPasados, lineasOpc = [], lineaPrincipal = null }) {
   const [datos, setDatos] = useState(null); // { obra, filas }
   const [error, setError] = useState("");
 
@@ -155,7 +157,15 @@ function ModalImportar({ onCerrar, onCargar, pendientes, yaPasados }) {
         if (malos.length) throw new Error(`${malos.length} módulo(s) sin código o sin nombre.`);
         if (d.unidad && d.unidad !== "cm") throw new Error(`Las medidas tienen que venir en cm (el archivo dice "${d.unidad}").`);
         const obra = d.obra ?? file.name.replace(/\.json$/i, "");
-        setDatos({ obra, filas: items.map((m) => ({ ...aPendiente(m, obra), incluir: true })) });
+        setDatos({
+          obra,
+          filas: items.map((m) => {
+            const f = aPendiente(m, obra);
+            const ya = pendientes.find((p) => p.uid === f.uid);
+            const lineaAmb = pendientes.find((p) => p.ambiente === f.ambiente && p.linea != null)?.linea ?? null;
+            return { ...f, linea: f.linea ?? ya?.linea ?? lineaAmb, incluir: true };
+          }),
+        });
       } catch (e) {
         setError(`No se pudo leer el archivo: ${e.message}`);
       }
@@ -200,6 +210,40 @@ function ModalImportar({ onCerrar, onCargar, pendientes, yaPasados }) {
               <button onClick={() => setDatos((d) => ({ ...d, filas: d.filas.map((f) => ({ ...f, incluir: true })) }))}>Todos</button>{" "}
               <button onClick={() => setDatos((d) => ({ ...d, filas: d.filas.map((f) => ({ ...f, incluir: false })) }))}>Ninguno</button>
             </p>
+            <div style={{ margin: "8px 0 12px", padding: "8px 10px", background: "#f5f9fc", border: "1px solid #c8dae8", borderRadius: 6 }}>
+              <div style={{ fontSize: 12, fontWeight: 700, color: "#0a3a5c", marginBottom: 6 }}>
+                Línea por ambiente{" "}
+                <span style={{ fontWeight: 400, color: "#777" }}>
+                  (con qué línea de precios se cotiza cada ambiente; se puede cambiar después en el recuadro de pendientes)
+                </span>
+              </div>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "6px 18px" }}>
+                {[...new Set(datos.filas.map((f) => f.ambiente || "(sin ambiente)"))].map((amb) => {
+                  const ls = [...new Set(datos.filas.filter((f) => (f.ambiente || "(sin ambiente)") === amb).map((f) => (f.linea == null ? "" : String(f.linea))))];
+                  const l = ls.length === 1 ? ls[0] : null;
+                  return (
+                    <label key={amb} style={{ fontSize: 12, display: "flex", alignItems: "center", gap: 6 }}>
+                      <span style={{ minWidth: 120 }}>{amb}</span>
+                      <select
+                        value={l ?? "__varias"}
+                        onChange={(e) => {
+                          const v = e.target.value === "" ? null : e.target.value;
+                          setDatos((d) => ({ ...d, filas: d.filas.map((f) => ((f.ambiente || "(sin ambiente)") === amb ? { ...f, linea: v } : f)) }));
+                        }}
+                        style={{ fontSize: 12 }}
+                      >
+                        {l === null && <option value="__varias" disabled>distintas</option>}
+                        <option value="">{lineaPrincipal != null ? `Encabezado (línea ${lineaPrincipal})` : "Encabezado (sin línea)"}</option>
+                        {lineasOpc.map((o) => (
+                          <option key={o} value={o}>Línea {o}</option>
+                        ))}
+                      </select>
+                    </label>
+                  );
+                })}
+              </div>
+              {lineasOpc.length === 0 && <div style={{ fontSize: 11, color: "#b71c1c", marginTop: 4 }}>Todavía no cargó la lista de líneas; esperá un momento.</div>}
+            </div>
             <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
               <thead>
                 <tr>
@@ -260,7 +304,7 @@ function ModalImportar({ onCerrar, onCargar, pendientes, yaPasados }) {
 
 // ───────────────────────── buscador de producto (por fila) ─────────────────────────
 function BuscadorProducto({ fila, listas, cargando, precioDe, onElegir, onQuitar, onCopiar, haySeleccion, onCopiarIguales, cantIguales }) {
-  const [q, setQ] = useState("");
+  const [q, setQ] = useState(fila.buscar ?? "");
   const [abierto, setAbierto] = useState(false);
 
   if (fila.producto) {
@@ -327,7 +371,11 @@ function BuscadorProducto({ fila, listas, cargando, precioDe, onElegir, onQuitar
         onFocus={() => setAbierto(true)}
         onBlur={() => setTimeout(() => setAbierto(false), 150)}
       />
-      {!abierto && <div style={{ color: "#999", fontSize: 11 }}>Sin producto: pasa con precio 0</div>}
+      {!abierto && (
+        <div style={{ color: fila.buscar ? "#e65100" : "#999", fontSize: 11 }}>
+          {fila.buscar ? `Sugerido: buscá "${fila.buscar}" y elegí el artículo` : "Sin producto: pasa con precio 0"}
+        </div>
+      )}
       {abierto && (
         <div style={{ border: "1px solid #b8cfe0", maxHeight: 180, overflowY: "auto", background: "#fff" }}>
           {fam !== fila.destino && (
@@ -477,7 +525,7 @@ export default function PanelImportados({ tab, pendientes, setPendientes, yaPasa
   // Catálogo de las tres familias: { bajomesadas: [...], alacenas: [...], placard: [...] }
   const [listas, setListas] = useState({});
   const [errorCatalogo, setErrorCatalogo] = useState("");
-  const hayPendientes = pendientes.length > 0;
+  const hayPendientes = pendientes.length > 0 || modal;
   useEffect(() => {
     if (!hayPendientes || !authFetch) return;
     Object.entries(FAMILIA_BD).forEach(([k, familia]) => {
@@ -511,6 +559,7 @@ export default function PanelImportados({ tab, pendientes, setPendientes, yaPasa
     ...new Set(
       (lineasBD ?? [])
         .map((x) => (x != null && typeof x === "object" ? (x.linea ?? x.LINEA ?? x.Linea ?? null) : x))
+        .concat(Object.values(listas).flatMap((l) => (l ?? []).flatMap((a) => Object.keys(a?.precios ?? {}))))
         .filter((v) => v != null && String(v).trim() !== "" && !String(v).startsWith("["))
         .map((v) => String(v).trim()),
     ),
@@ -552,7 +601,7 @@ export default function PanelImportados({ tab, pendientes, setPendientes, yaPasa
     const nuevas = nuevasIn.map((f) => {
       const ya = pendientes.find((p) => p.uid === f.uid);
       const lineaAmb = pendientes.find((p) => p.ambiente === f.ambiente && p.linea != null)?.linea ?? null;
-      return { ...f, producto: ya?.producto ?? f.producto ?? null, linea: ya?.linea ?? f.linea ?? lineaAmb };
+      return { ...f, producto: ya?.producto ?? f.producto ?? null, linea: f.linea ?? ya?.linea ?? lineaAmb };
     });
     setPendientes((prev) => {
       const uids = new Set(nuevas.map((f) => f.uid));
@@ -701,7 +750,16 @@ export default function PanelImportados({ tab, pendientes, setPendientes, yaPasa
         />
       ))}
 
-      {modal && <ModalImportar onCerrar={() => setModal(false)} onCargar={cargar} pendientes={pendientes} yaPasados={yaPasados} />}
+      {modal && (
+        <ModalImportar
+          onCerrar={() => setModal(false)}
+          onCargar={cargar}
+          pendientes={pendientes}
+          yaPasados={yaPasados}
+          lineasOpc={lineasOpc}
+          lineaPrincipal={lineaPrincipal}
+        />
+      )}
     </div>
   );
 }
