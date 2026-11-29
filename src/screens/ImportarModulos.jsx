@@ -755,6 +755,39 @@ export default function PanelImportados({ tab, pendientes, setPendientes, yaPasa
             </button>
           </>
         )}
+        {!cargandoCatalogo && Object.values(listas).some((l) => (l ?? []).length) && (
+          <button
+            style={btn("#546e7a")}
+            title="Baja un .json con los artículos de Bajomesada, Alacena y Placard (nombre, código por línea, medidas y líneas con precio), para armar las reglas de elección automática"
+            onClick={() => {
+              const datos = Object.fromEntries(
+                Object.entries(listas).map(([k, l]) => [
+                  FAMILIA_BD[k] ?? k,
+                  (l ?? []).map((a) => ({
+                    articulo: a.articulo,
+                    codartint: a.codartint ?? a.CODARTINT ?? null,
+                    codartintPorLinea: a.codartintPorLinea ?? null,
+                    ancho: a.ancho ?? a.ANCHO ?? null,
+                    alto: a.alto ?? a.ALTO ?? null,
+                    profundidad: a.profundidad ?? a.PROFUNDIDAD ?? null,
+                    lineasConPrecio: Object.keys(a.precios ?? {}),
+                  })),
+                ]),
+              );
+              const blob = new Blob([JSON.stringify(datos, null, 1)], { type: "application/json" });
+              const url = URL.createObjectURL(blob);
+              const el = document.createElement("a");
+              el.href = url;
+              el.download = "catalogo_cocina_placard.json";
+              document.body.appendChild(el);
+              el.click();
+              el.remove();
+              setTimeout(() => URL.revokeObjectURL(url), 1000);
+            }}
+          >
+            ⬇ Descargar catálogo
+          </button>
+        )}
         {otraSolapa > 0 && (
           <span style={{ fontSize: 12, color: "#777" }}>
             Hay {otraSolapa} pendiente(s) más en la solapa {tab === "cocina" ? "Placard" : "Cocina"}.
