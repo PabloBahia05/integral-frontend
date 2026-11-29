@@ -86,7 +86,7 @@ export const codigoParaLinea = (prod, linea) =>
   (linea != null ? prod?.codartintPorLinea?.[String(linea)] : null) ?? prod?.codartint ?? null;
 
 // Elección automática por tipo (ej. tipo "CAJ2" = cajonera 2 cajones): el código es línea + tipo + ancho de catálogo
-// (1CAJ280 = línea 1, cajonera 2 cajones, 80 cm). Se toma la MEDIDA SIGUIENTE a la del plano (77 -> 80): el menor ancho
+// (01CAJ280 = línea 1, cajonera 2 cajones, 80 cm; 01CAJ210 = 100 cm). Se toma la MEDIDA SIGUIENTE a la del plano (77 -> 80): el menor ancho
 // de catálogo que es mayor o igual al ancho del módulo. Busca en las tres familias. Devuelve { art, familia, codigo, ancho } o null.
 export const elegirPorTipo = (listas, tipo, linea, anchoCm) => {
   if (!tipo || linea == null || String(linea).trim() === "") return null;
@@ -101,7 +101,9 @@ export const elegirPorTipo = (listas, tipo, linea, anchoCm) => {
       for (const c of codigosArticulo(a)) {
         const m = re.exec(c);
         if (!m) continue;
-        const w = parseFloat(m[1]);
+        // ancho del código: 2 dígitos en cm, salvo 100 / 120 / 140 que van abreviados (CAJ210 = 100, BAJO12 = 120)
+        let w = parseFloat(m[1]);
+        if (m[1].length === 2 && w < 20) w *= 10;
         if (Number.isFinite(ancho) && w < ancho - 0.0005) continue;
         if (!mejor || w < mejor.ancho) mejor = { art: a, familia, codigo: c, ancho: w };
       }
