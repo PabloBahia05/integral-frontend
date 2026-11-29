@@ -112,6 +112,22 @@ export const elegirPorTipo = (listas, tipo, linea, anchoCm) => {
   return mejor;
 };
 
+// Elección por código fijo (ej. "DP4030" = Despensero 40 x 30 x 195): código = línea + ese código (01DP4030), con o sin ceros en la línea
+export const elegirPorCodigo = (listas, codigo, linea) => {
+  if (!codigo || linea == null || String(linea).trim() === "") return null;
+  const lineaSinCeros = String(linea).trim().toUpperCase().replace(/^0+(?=.)/, "");
+  const cod = String(codigo).trim().toUpperCase();
+  for (const [familia, lista] of Object.entries(listas ?? {})) {
+    for (const a of lista ?? []) {
+      for (const c of codigosArticulo(a)) {
+        const m = /^0*(\d+)(.+)$/.exec(c);
+        if (m && m[1] === lineaSinCeros && m[2] === cod) return { art: a, familia, codigo: c, ancho: null };
+      }
+    }
+  }
+  return null;
+};
+
 const pesos = (v) =>
   `$${(parseFloat(v) || 0).toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
@@ -160,6 +176,8 @@ const aPendiente = (m, obra) => ({
   buscar: m.producto_buscar ?? "",
   // tipo para elegir el producto solo (ej. "CAJ2"): código = línea + tipo + ancho siguiente de catálogo
   tipoProducto: m.producto_tipo ?? null,
+  // código fijo (ej. "DP4030"): código = línea + este código, sin medida siguiente
+  codigoProducto: m.producto_codigo ?? null,
   productoAuto: false,
 });
 
@@ -355,7 +373,11 @@ function BuscadorProducto({ fila, listas, cargando, precioDe, onElegir, onQuitar
           {codigoParaLinea(fila.producto, pr.linea) && <span style={{ color: "#2277bb" }}>{codigoParaLinea(fila.producto, pr.linea)} · </span>}
           {fila.producto.articulo}
         </div>
-        {fila.productoAuto && <div style={{ fontSize: 11, color: "#2277bb" }}>Elegido solo: {fila.tipoProducto} + medida siguiente a {fila.ancho}</div>}
+        {fila.productoAuto && (
+          <div style={{ fontSize: 11, color: "#2277bb" }}>
+            {fila.codigoProducto ? `Elegido solo: código ${fila.codigoProducto}` : `Elegido solo: ${fila.tipoProducto} + medida siguiente a ${fila.ancho}`}
+          </div>
+        )}
         <div style={{ color: pr.sinPrecio ? "#b71c1c" : "#2e7d32" }}>
           {pr.sinPrecio ? `Sin precio en línea ${pr.linea ?? "(elegí la línea del ambiente)"}` : `${pesos(pr.precio)} c/u · línea ${pr.linea}`}
         </div>
@@ -508,7 +530,7 @@ function TablaPendientes({ titulo, filas, seleccion, setSeleccion, cambiar, yaPa
                     cargando={cargando}
                     precioDe={precioDe}
                     onElegir={(producto) => cambiar(f.uid, { producto, productoAuto: false })}
-                    onQuitar={() => cambiar(f.uid, { producto: null, productoAuto: false, tipoProducto: null })}
+                    onQuitar={() => cambiar(f.uid, { producto: null, productoAuto: false, tipoProducto: null, codigoProducto: null })}
                     onCopiar={() => copiarProducto(f.producto, f.uid)}
                     haySeleccion={filas.some((x) => seleccion[x.uid] && x.uid !== f.uid)}
                     onCopiarIguales={() => copiarAIguales(f)}
@@ -606,13 +628,14 @@ export default function PanelImportados({ tab, pendientes, setPendientes, yaPasa
     let cambio = false;
     const avisos = [];
     const nuevas = pendientes.map((f) => {
-      if (!f.tipoProducto) return f;
+      if (!f.tipoProducto && !f.codigoProducto) return f;
       if (f.producto && !f.productoAuto) return f;
       const linea = f.linea != null && String(f.linea) !== "" ? String(f.linea) : lineaPrincipal;
-      const e = elegirPorTipo(listas, f.tipoProducto, linea, f.ancho);
+      const e = f.codigoProducto ? elegirPorCodigo(listas, f.codigoProducto, linea) : elegirPorTipo(listas, f.tipoProducto, linea, f.ancho);
       if (!e) {
         if (f.producto) { cambio = true; return { ...f, producto: null, productoAuto: false }; }
-        if (linea != null) avisos.push(`${f.codigo}: no encontré en el catálogo un ${f.tipoProducto} de línea ${linea} con ancho ${f.ancho} o más (código ${String(linea).padStart(2, "0")}${f.tipoProducto}<ancho>); elegilo a mano en el filtro`);
+        if (linea != null && f.codigoProducto) avisos.push(`${f.codigo}: no encontré el código ${String(linea).padStart(2, "0")}${f.codigoProducto} en el catálogo (línea ${linea}); elegilo a mano en el filtro`);
+        else if (linea != null) avisos.push(`${f.codigo}: no encontré en el catálogo un ${f.tipoProducto} de línea ${linea} con ancho ${f.ancho} o más (código ${String(linea).padStart(2, "0")}${f.tipoProducto}<ancho>); elegilo a mano en el filtro`);
         return f;
       }
       const prod = resumenProducto(e.art, e.familia);
