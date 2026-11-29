@@ -174,7 +174,9 @@ const aPendiente = (m, obra) => ({
   destinoManual: false,
   nota: m.fuente_medida ?? "",
   producto: null,
-  linea: m.linea ?? null,
+  // linea_fija en el JSON: el módulo se cotiza siempre en esa línea (ej. luz LED, que solo tiene precio en la 12) y la línea del ambiente no lo cambia
+  linea: m.linea_fija ?? m.linea ?? null,
+  lineaPropia: m.linea_fija != null && String(m.linea_fija) !== "",
   // texto que queda escrito en el filtro de producto (ej. "cajonera 2"): el JSON sugiere qué buscar
   buscar: m.producto_buscar ?? "",
   // tipo para elegir el producto solo (ej. "CAJ2"): código = línea + tipo + ancho siguiente de catálogo
@@ -223,8 +225,8 @@ function ModalImportar({ onCerrar, onCargar, pendientes, yaPasados, lineasOpc = 
           filas: items.map((m) => {
             const f = aPendiente(m, obra);
             const ya = pendientes.find((p) => p.uid === f.uid);
-            const lineaAmb = pendientes.find((p) => p.ambiente === f.ambiente && p.linea != null)?.linea ?? null;
-            return { ...f, linea: f.linea ?? ya?.linea ?? lineaAmb, incluir: true };
+            const lineaAmb = pendientes.find((p) => p.ambiente === f.ambiente && p.linea != null && !p.lineaPropia)?.linea ?? null;
+            return { ...f, linea: f.lineaPropia ? f.linea : f.linea ?? ya?.linea ?? lineaAmb, incluir: true };
           }),
         });
       } catch (e) {
@@ -280,7 +282,7 @@ function ModalImportar({ onCerrar, onCargar, pendientes, yaPasados, lineasOpc = 
               </div>
               <div style={{ display: "flex", flexWrap: "wrap", gap: "6px 18px" }}>
                 {[...new Set(datos.filas.map((f) => f.ambiente || "(sin ambiente)"))].map((amb) => {
-                  const ls = [...new Set(datos.filas.filter((f) => (f.ambiente || "(sin ambiente)") === amb).map((f) => (f.linea == null ? "" : String(f.linea))))];
+                  const ls = [...new Set(datos.filas.filter((f) => (f.ambiente || "(sin ambiente)") === amb && !f.lineaPropia).map((f) => (f.linea == null ? "" : String(f.linea))))];
                   const l = ls.length === 1 ? ls[0] : null;
                   return (
                     <label key={amb} style={{ fontSize: 12, display: "flex", alignItems: "center", gap: 6 }}>
@@ -289,7 +291,7 @@ function ModalImportar({ onCerrar, onCargar, pendientes, yaPasados, lineasOpc = 
                         value={l ?? "__varias"}
                         onChange={(e) => {
                           const v = e.target.value === "" ? null : e.target.value;
-                          setDatos((d) => ({ ...d, filas: d.filas.map((f) => ((f.ambiente || "(sin ambiente)") === amb ? { ...f, linea: v } : f)) }));
+                          setDatos((d) => ({ ...d, filas: d.filas.map((f) => ((f.ambiente || "(sin ambiente)") === amb && !f.lineaPropia ? { ...f, linea: v } : f)) }));
                         }}
                         style={{ fontSize: 12 }}
                       >
@@ -669,12 +671,12 @@ export default function PanelImportados({ tab, pendientes, setPendientes, yaPasa
   // Ambientes de esta solapa y la línea que tiene cada uno ("" = la del Encabezado, null = distintas)
   const ambientesSolapa = [...new Set(pendientes.filter((f) => DESTINOS[f.destino]?.tab === tab).map((f) => f.ambiente || "(sin ambiente)"))];
   const lineaDeAmbiente = (amb) => {
-    const ls = [...new Set(pendientes.filter((f) => (f.ambiente || "(sin ambiente)") === amb).map((f) => (f.linea == null ? "" : String(f.linea))))];
+    const ls = [...new Set(pendientes.filter((f) => (f.ambiente || "(sin ambiente)") === amb && !f.lineaPropia).map((f) => (f.linea == null ? "" : String(f.linea))))];
     return ls.length === 1 ? ls[0] : null;
   };
   // La línea se pone a TODOS los pendientes de ese ambiente (en todas las solapas)
   const ponerLineaAmbiente = (amb, linea) =>
-    setPendientes((prev) => prev.map((f) => ((f.ambiente || "(sin ambiente)") === amb ? { ...f, linea: linea === "" ? null : linea } : f)));
+    setPendientes((prev) => prev.map((f) => ((f.ambiente || "(sin ambiente)") === amb && !f.lineaPropia ? { ...f, linea: linea === "" ? null : linea } : f)));
 
   // "Los que se llaman igual": mismo nombre de mueble (sin mayúsculas ni tildes), en cualquier solapa
   const mismoNombre = (a, b) => normalizar(a.nombre) !== "" && normalizar(a.nombre) === normalizar(b.nombre);
@@ -702,8 +704,8 @@ export default function PanelImportados({ tab, pendientes, setPendientes, yaPasa
     // Reimportar no pierde lo ya elegido: producto y línea del pendiente que ya estaba (mismo módulo), o la línea que ya tiene ese ambiente
     const nuevas = nuevasIn.map((f) => {
       const ya = pendientes.find((p) => p.uid === f.uid);
-      const lineaAmb = pendientes.find((p) => p.ambiente === f.ambiente && p.linea != null)?.linea ?? null;
-      return { ...f, producto: ya?.producto ?? f.producto ?? null, linea: f.linea ?? ya?.linea ?? lineaAmb };
+      const lineaAmb = pendientes.find((p) => p.ambiente === f.ambiente && p.linea != null && !p.lineaPropia)?.linea ?? null;
+      return { ...f, producto: ya?.producto ?? f.producto ?? null, linea: f.lineaPropia ? f.linea : f.linea ?? ya?.linea ?? lineaAmb };
     });
     setPendientes((prev) => {
       const uids = new Set(nuevas.map((f) => f.uid));
