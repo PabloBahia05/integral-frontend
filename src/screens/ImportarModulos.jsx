@@ -90,7 +90,10 @@ export const codigoParaLinea = (prod, linea) =>
 // de catálogo que es mayor o igual al ancho del módulo. Busca en las tres familias. Devuelve { art, familia, codigo, ancho } o null.
 export const elegirPorTipo = (listas, tipo, linea, anchoCm) => {
   if (!tipo || linea == null || String(linea).trim() === "") return null;
-  const re = new RegExp("^" + String(linea).trim().toUpperCase() + String(tipo).trim().toUpperCase() + "(\\d+)$");
+  // La línea puede venir escrita con ceros adelante en el código (línea 1 -> "01CAJ280"): se acepta con o sin ceros
+  const lineaSinCeros = String(linea).trim().toUpperCase().replace(/^0+(?=.)/, "");
+  const tipoEsc = String(tipo).trim().toUpperCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp("^0*" + lineaSinCeros + tipoEsc + "(\\d+)$");
   const ancho = parseFloat(anchoCm);
   let mejor = null;
   for (const [familia, lista] of Object.entries(listas ?? {})) {
@@ -607,7 +610,7 @@ export default function PanelImportados({ tab, pendientes, setPendientes, yaPasa
       const e = elegirPorTipo(listas, f.tipoProducto, linea, f.ancho);
       if (!e) {
         if (f.producto) { cambio = true; return { ...f, producto: null, productoAuto: false }; }
-        if (linea != null) avisos.push(`${f.codigo}: no hay ${linea}${f.tipoProducto}<ancho> de ${f.ancho} o más en el catálogo`);
+        if (linea != null) avisos.push(`${f.codigo}: no encontré en el catálogo un ${f.tipoProducto} de línea ${linea} con ancho ${f.ancho} o más (código ${String(linea).padStart(2, "0")}${f.tipoProducto}<ancho>); elegilo a mano en el filtro`);
         return f;
       }
       const prod = resumenProducto(e.art, e.familia);
