@@ -1609,17 +1609,24 @@ export default function PresupuestoNuevo({
     const prod = m.producto;
     if (!prod) return fila;
     const esPlacard = m.destino === "placard";
+    // Línea del ambiente (elegida en el panel de importados): todas las
+    // columnas del Encabezado toman el precio de ESA línea, y queda guardada
+    // en el ítem (lineaFija) para que "Actualizar" y el reabrir la respeten.
+    const lineaAmb =
+      m.linea != null && String(m.linea).trim() !== "" ? String(m.linea).trim() : null;
     const preciosBase = lineasActivas.map((l) => ({
       linea: l.linea,
-      precioBase: precioBaseProducto(prod, m.destino, l.linea),
+      precioBase: precioBaseProducto(prod, m.destino, lineaAmb ?? l.linea),
     }));
     const precios = preciosBase.map((pb) => ({
       linea: pb.linea,
       precioBase: pb.precioBase,
       precio: aplicarPorcentaje(pb.precioBase),
     }));
-    const lineaActiva = lineasActivas[0]?.linea;
-    let precioBaseUsar = preciosBase[0]?.precioBase ?? "";
+    const lineaActiva = lineaAmb ?? lineasActivas[0]?.linea;
+    let precioBaseUsar =
+      preciosBase[0]?.precioBase ??
+      (lineaAmb ? precioBaseProducto(prod, m.destino, lineaAmb) : "");
     if (esPlacard && (precioBaseUsar === "" || precioBaseUsar == null))
       precioBaseUsar = precioBaseProducto(prod, "placard", "15");
     const nombreModulo = `${m.codigo}${SEP_CODIGO}${m.nombre}`;
@@ -1627,7 +1634,7 @@ export default function PresupuestoNuevo({
       ...fila,
       articulo: prod.articulo,
       nombreart: m.detalle ? `${nombreModulo} | ${m.detalle}` : nombreModulo,
-      precio: String(precios[0]?.precio ?? ""),
+      precio: String(precios[0]?.precio ?? aplicarPorcentaje(precioBaseUsar) ?? ""),
       precioBase: String(precioBaseUsar ?? ""),
       precios,
       preciosBase,
@@ -1635,6 +1642,7 @@ export default function PresupuestoNuevo({
       area: prod.area ?? null,
       codartint:
         prod.codartintPorLinea?.[String(lineaActiva)] ?? prod.codartint ?? null,
+      lineaFija: lineaAmb,
     });
   };
 
@@ -1690,6 +1698,22 @@ export default function PresupuestoNuevo({
       else res.push(fila);
     });
     return res;
+  };
+
+  // "Reiniciar módulos de obra": borra los pendientes y TODAS las filas de
+  // Cocina / Placard que vienen de una importación (las que tienen código de
+  // módulo, ej. "L2 · ..."), para volver a importar de cero sin arrastrar
+  // diferencias de importaciones anteriores. Lo cargado a mano no se toca.
+  const sinModulosDeObra = (obj) => {
+    const next = {};
+    for (const [fam, filas] of Object.entries(obj ?? {}))
+      next[fam] = Array.isArray(filas) ? filas.filter((f) => !codigoDeFila(f)) : filas;
+    return next;
+  };
+  const reiniciarImportados = () => {
+    setImportPend([]);
+    setCocinaItems((prev) => sinModulosDeObra(prev));
+    setPlacardItems((prev) => sinModulosDeObra(prev));
   };
 
   const pasarImportados = (modulos) => {
@@ -2377,6 +2401,9 @@ export default function PresupuestoNuevo({
           alto: it.alto ?? it.ALTO ?? null,
           profundidad: it.profundidad ?? it.PROFUNDIDAD ?? null,
           codartint: it.codartint ?? it.CODARTINT ?? null,
+          // Línea fija del ítem (módulos importados con línea por ambiente):
+          // "Actualizar" y el cambio de líneas cotizan con esta línea.
+          lineaFija: it.linea_fija ?? it.LINEA_FIJA ?? null,
         };
         if (tipo.includes("cocina") && tipo.includes("bajomesada"))
           nuevaCocina.bajomesadas.push(fila);
@@ -2908,6 +2935,8 @@ export default function PresupuestoNuevo({
           // buscador en PlacardSection.jsx (ya trae codartint del
           // catálogo), no se pide aparte.
           codartint: it.codartint ?? null,
+          // Línea fija del ítem (columna linea_fija); null = líneas del encabezado
+          lineaFija: it.lineaFija ?? null,
           // Área del artículo (columna AREA en tabla articulos), guardada
           // en el ítem al elegirlo del buscador. Se manda tal cual para
           // que sobreviva al recargar el presupuesto (antes se perdía:
@@ -4619,9 +4648,11 @@ export default function PresupuestoNuevo({
               setPendientes={setImportPend}
               yaPasados={codigosEnSolapas}
               onPasar={pasarImportados}
+              onReiniciar={reiniciarImportados}
               authFetch={authFetch}
               api={API}
               lineasActivas={lineasActivas}
+              lineasBD={lineasBD}
               aplicarPorcentaje={aplicarPorcentaje}
             />
           )}

@@ -589,7 +589,7 @@ function TablaPendientes({ titulo, filas, seleccion, setSeleccion, cambiar, yaPa
 //   lineasActivas   líneas del encabezado (el precio que se muestra es el de la primera)
 //   aplicarPorcentaje  % de la lista de precios activa
 //   lineasBD        todas las líneas de precios (columna linea de articulos): opciones de "Línea por ambiente"
-export default function PanelImportados({ tab, pendientes, setPendientes, yaPasados, onPasar, authFetch, api, lineasActivas = [], lineasBD = [], aplicarPorcentaje }) {
+export default function PanelImportados({ tab, pendientes, setPendientes, yaPasados, onPasar, onReiniciar, authFetch, api, lineasActivas = [], lineasBD = [], aplicarPorcentaje }) {
   const [modal, setModal] = useState(false);
   const [seleccion, setSeleccion] = useState({});
   const [aviso, setAviso] = useState("");
@@ -787,6 +787,30 @@ export default function PanelImportados({ tab, pendientes, setPendientes, yaPasa
               Quitar
             </button>
           </>
+        )}
+        {onReiniciar && (pendientes.length > 0 || (yaPasados?.size ?? 0) > 0) && (
+          <button
+            style={btn("#8e0000")}
+            title="Borra TODOS los módulos de obra: los pendientes y los que ya se pasaron a Cocina / Placard (los que tienen código de módulo, ej. 'L2 · ...'). Los ítems cargados a mano no se tocan."
+            onClick={() => {
+              const nPasados = yaPasados?.size ?? 0;
+              if (
+                !window.confirm(
+                  `Reiniciar los módulos de obra:\n\n` +
+                    `- ${pendientes.length} pendiente(s) del panel (Cocina y Placard)\n` +
+                    `- ${nPasados} módulo(s) ya pasados a Cocina / Placard (los que tienen código, ej. "L2 · ...")\n\n` +
+                    `Los ítems cargados a mano no se tocan. Después importá el JSON de nuevo y apretá Guardar para que quede en el presupuesto.\n\n¿Seguro?`,
+                )
+              )
+                return;
+              onReiniciar();
+              setSeleccion({});
+              ultimoAvisoAuto.current = "";
+              setAviso(`Se borraron ${pendientes.length} pendiente(s) y ${nPasados} módulo(s) de obra de las solapas. Importá el JSON de nuevo.`);
+            }}
+          >
+            ⟲ Reiniciar módulos de obra
+          </button>
         )}
         {!cargandoCatalogo && Object.values(listas).some((l) => (l ?? []).length) && (
           <button
