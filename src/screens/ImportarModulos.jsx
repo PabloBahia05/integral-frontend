@@ -280,6 +280,30 @@ function ModalImportar({ onCerrar, onCargar, pendientes, yaPasados, lineasOpc = 
                   (con qué línea de precios se cotiza cada ambiente; se puede cambiar después en el recuadro de pendientes)
                 </span>
               </div>
+              {(() => {
+                const ls = [...new Set(datos.filas.filter((f) => !f.lineaPropia).map((f) => (f.linea == null ? "" : String(f.linea))))];
+                const l = ls.length === 1 ? ls[0] : null;
+                return (
+                  <label style={{ fontSize: 12, display: "flex", alignItems: "center", gap: 6, marginBottom: 8, paddingBottom: 8, borderBottom: "1px dashed #c8dae8" }}>
+                    <b style={{ minWidth: 120, color: "#0a3a5c" }}>Todos los ambientes</b>
+                    <select
+                      value={l ?? "__varias"}
+                      onChange={(e) => {
+                        const v = e.target.value === "" ? null : e.target.value;
+                        setDatos((d) => ({ ...d, filas: d.filas.map((f) => (!f.lineaPropia ? { ...f, linea: v } : f)) }));
+                      }}
+                      style={{ fontSize: 12, fontWeight: 600 }}
+                    >
+                      {l === null && <option value="__varias" disabled>distintas</option>}
+                      <option value="">{lineaPrincipal != null ? `Encabezado (línea ${lineaPrincipal})` : "Encabezado (sin línea)"}</option>
+                      {lineasOpc.map((o) => (
+                        <option key={o} value={o}>Línea {o}</option>
+                      ))}
+                    </select>
+                    <span style={{ color: "#777" }}>(pone la misma línea en todos; después podés cambiar un ambiente puntual abajo)</span>
+                  </label>
+                );
+              })()}
               <div style={{ display: "flex", flexWrap: "wrap", gap: "6px 18px" }}>
                 {[...new Set(datos.filas.map((f) => f.ambiente || "(sin ambiente)"))].map((amb) => {
                   const ls = [...new Set(datos.filas.filter((f) => (f.ambiente || "(sin ambiente)") === amb && !f.lineaPropia).map((f) => (f.linea == null ? "" : String(f.linea))))];
@@ -678,6 +702,14 @@ export default function PanelImportados({ tab, pendientes, setPendientes, yaPasa
   const ponerLineaAmbiente = (amb, linea) =>
     setPendientes((prev) => prev.map((f) => ((f.ambiente || "(sin ambiente)") === amb && !f.lineaPropia ? { ...f, linea: linea === "" ? null : linea } : f)));
 
+  // Una línea para TODOS los ambientes (todos los pendientes, en Cocina y Placard; no toca los de línea fija)
+  const lineaDeTodos = () => {
+    const ls = [...new Set(pendientes.filter((f) => !f.lineaPropia).map((f) => (f.linea == null ? "" : String(f.linea))))];
+    return ls.length === 1 ? ls[0] : null;
+  };
+  const ponerLineaTodos = (linea) =>
+    setPendientes((prev) => prev.map((f) => (!f.lineaPropia ? { ...f, linea: linea === "" ? null : linea } : f)));
+
   // "Los que se llaman igual": mismo nombre de mueble (sin mayúsculas ni tildes), en cualquier solapa
   const mismoNombre = (a, b) => normalizar(a.nombre) !== "" && normalizar(a.nombre) === normalizar(b.nombre);
   const contarIguales = (f) => (f.producto ? pendientes.filter((x) => x.uid !== f.uid && mismoNombre(x, f)).length : 0);
@@ -864,6 +896,26 @@ export default function PanelImportados({ tab, pendientes, setPendientes, yaPasa
           <div style={{ fontSize: 12, fontWeight: 700, color: "#0a3a5c", marginBottom: 6 }}>
             Línea por ambiente <span style={{ fontWeight: 400, color: "#777" }}>(con qué línea de precios se cotizan los muebles de cada ambiente; queda guardada en cada ítem)</span>
           </div>
+          {(() => {
+            const l = lineaDeTodos();
+            return (
+              <label style={{ fontSize: 12, display: "flex", alignItems: "center", gap: 6, marginBottom: 8, paddingBottom: 8, borderBottom: "1px dashed #c8dae8" }}>
+                <b style={{ minWidth: 110, color: "#0a3a5c" }}>Todos los ambientes</b>
+                <select
+                  value={l ?? "__varias"}
+                  onChange={(e) => ponerLineaTodos(e.target.value)}
+                  style={{ fontSize: 12, fontWeight: 600, color: l === "" ? "#888" : "#0a3a5c" }}
+                >
+                  {l === null && <option value="__varias" disabled>distintas</option>}
+                  <option value="">{lineaPrincipal != null ? `Encabezado (línea ${lineaPrincipal})` : "Encabezado (sin línea)"}</option>
+                  {lineasOpc.map((o) => (
+                    <option key={o} value={o}>Línea {o}</option>
+                  ))}
+                </select>
+                <span style={{ color: "#777" }}>(todos los pendientes, en Cocina y Placard; los de línea fija, como el LED, no cambian)</span>
+              </label>
+            );
+          })()}
           <div style={{ display: "flex", flexWrap: "wrap", gap: "6px 16px" }}>
             {ambientesSolapa.map((amb) => {
               const l = lineaDeAmbiente(amb);
