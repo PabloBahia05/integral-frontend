@@ -89,11 +89,13 @@ export const codigoParaLinea = (prod, linea) =>
 // (01CAJ280 = línea 1, cajonera 2 cajones, 80 cm; 01CAJ210 = 100 cm). Se toma la MEDIDA SIGUIENTE a la del plano (77 -> 80): el menor ancho
 // de catálogo que es mayor o igual al ancho del módulo. Busca en las tres familias. Devuelve { art, familia, codigo, ancho } o null.
 export const elegirPorTipo = (listas, tipo, linea, anchoCm) => {
-  if (!tipo || linea == null || String(linea).trim() === "") return null;
+  if (!tipo) return null;
+  const sinLinea = linea == null || String(linea).trim() === "";
   // La línea puede venir escrita con ceros adelante en el código (línea 1 -> "01CAJ280"): se acepta con o sin ceros
-  const lineaSinCeros = String(linea).trim().toUpperCase().replace(/^0+(?=.)/, "");
+  const lineaSinCeros = sinLinea ? "" : String(linea).trim().toUpperCase().replace(/^0+(?=.)/, "");
   const tipoEsc = String(tipo).trim().toUpperCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const re = new RegExp("^0*" + lineaSinCeros + tipoEsc + "(\\d+)$");
+  // sin línea: cualquier línea (\d*); el artículo es el mismo en todas
+  const re = new RegExp("^" + (sinLinea ? "\\d*" : "0*" + lineaSinCeros) + tipoEsc + "(\\d+)$");
   const ancho = parseFloat(anchoCm);
   let mejor = null;
   for (const [familia, lista] of Object.entries(listas ?? {})) {
@@ -114,14 +116,15 @@ export const elegirPorTipo = (listas, tipo, linea, anchoCm) => {
 
 // Elección por código fijo (ej. "DP4030" = Despensero 40 x 30 x 195): código = línea + ese código (01DP4030), con o sin ceros en la línea
 export const elegirPorCodigo = (listas, codigo, linea) => {
-  if (!codigo || linea == null || String(linea).trim() === "") return null;
-  const lineaSinCeros = String(linea).trim().toUpperCase().replace(/^0+(?=.)/, "");
+  if (!codigo) return null;
+  const sinLinea = linea == null || String(linea).trim() === "";
+  const lineaSinCeros = sinLinea ? null : String(linea).trim().toUpperCase().replace(/^0+(?=.)/, "");
   const cod = String(codigo).trim().toUpperCase();
   for (const [familia, lista] of Object.entries(listas ?? {})) {
     for (const a of lista ?? []) {
       for (const c of codigosArticulo(a)) {
         const m = /^0*(\d+)(.+)$/.exec(c);
-        if (m && m[1] === lineaSinCeros && m[2] === cod) return { art: a, familia, codigo: c, ancho: null };
+        if (m && (sinLinea || m[1] === lineaSinCeros) && m[2] === cod) return { art: a, familia, codigo: c, ancho: null };
       }
     }
   }
@@ -633,9 +636,12 @@ export default function PanelImportados({ tab, pendientes, setPendientes, yaPasa
       const linea = f.linea != null && String(f.linea) !== "" ? String(f.linea) : lineaPrincipal;
       const e = f.codigoProducto ? elegirPorCodigo(listas, f.codigoProducto, linea) : elegirPorTipo(listas, f.tipoProducto, linea, f.ancho);
       if (!e) {
-        if (f.producto) { cambio = true; return { ...f, producto: null, productoAuto: false }; }
-        if (linea != null && f.codigoProducto) avisos.push(`${f.codigo}: no encontré el código ${String(linea).padStart(2, "0")}${f.codigoProducto} en el catálogo (línea ${linea}); elegilo a mano en el filtro`);
-        else if (linea != null) avisos.push(`${f.codigo}: no encontré en el catálogo un ${f.tipoProducto} de línea ${linea} con ancho ${f.ancho} o más (código ${String(linea).padStart(2, "0")}${f.tipoProducto}<ancho>); elegilo a mano en el filtro`);
+        if (f.producto) {
+          avisos.push(`${f.codigo}: ${f.producto.articulo} no tiene código en la línea ${linea}; queda cargado pero revisá el precio`);
+          return f;
+        }
+        if (f.codigoProducto) avisos.push(`${f.codigo}: no encontré el código ${linea != null ? String(linea).padStart(2, "0") : ""}${f.codigoProducto} en el catálogo${linea != null ? ` (línea ${linea})` : ""}; elegilo a mano en el filtro`);
+        else avisos.push(`${f.codigo}: no encontré en el catálogo un ${f.tipoProducto}${linea != null ? ` de línea ${linea}` : ""} con ancho ${f.ancho} o más${linea != null ? ` (código ${String(linea).padStart(2, "0")}${f.tipoProducto}<ancho>)` : ""}; elegilo a mano en el filtro`);
         return f;
       }
       const prod = resumenProducto(e.art, e.familia);
