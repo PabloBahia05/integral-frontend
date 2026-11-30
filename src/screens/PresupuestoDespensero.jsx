@@ -44,7 +44,6 @@ export default function PresupuestoDespensero({ modelo: modeloRaw, onVolver }) {
     margen: 0,
   });
 
-  const [result, setResult] = useState({ subtotal: 0 });
   const [calculando, setCalculando] = useState(false);
   const [errorCalc, setErrorCalc] = useState("");
   const [guardando, setGuardando] = useState(false);
@@ -57,14 +56,12 @@ export default function PresupuestoDespensero({ modelo: modeloRaw, onVolver }) {
   const [herrajes, setHerrajes] = useState([]);
   const [cargandoInsumos, setCargandoInsumos] = useState(false);
 
-  // Slots de fórmulas asociadas al artículo (de asociaciones_form: codf1..codf10, form1..form10)
-  // Cada slot resuelto: { codform, nombre, expresion, resultado }
-  const [slotsFormulas, setSlotsFormulas] = useState([]);
-  const [totalSlots, setTotalSlots] = useState(0);
-  const [cargandoSlots, setCargandoSlots] = useState(false);
-
-  // Cache de precios de BD extraídos de las expresiones (precio_XXXX → valor)
-  const preciosBD = useRef({});
+  // ── Artículos asociados (tabla `asociaciones`, igual que mamparas) ─────────
+  // Cada slot: { slot, art, cod, precio, cant, codform, directo, margen,
+  //              resultadoBase, resultado, parciales, error }
+  const [asociados, setAsociados] = useState([]);
+  const [cargandoAsociados, setCargandoAsociados] = useState(false);
+  const [parcialesExpandidos, setParcialesExpandidos] = useState({});
   // Estado para búsqueda de material
   const [materialSearch, setMaterialSearch] = useState("");
   const [materialDropdown, setMaterialDropdown] = useState(false);
@@ -165,308 +162,96 @@ export default function PresupuestoDespensero({ modelo: modeloRaw, onVolver }) {
         setMargenBD(null);
       });
   }, [modelo?.codart]);
-  // ── Cargar y evaluar fórmulas al elegir artículo o cambiar dimensiones ──────
-  // Flujo: asociaciones_form → codf1..10 + form1..10 (expresiones crudas)
-  //        formulas           → nombre/descripcion por cada codform
-  //        detectar precio_XXXX en expresiones → buscar en /articulos/:codart
-  //        evaluar cada expresion con variables del front + precios de BD
+  // ── Cargar artículos asociados al elegir el modelo ──────────────────────────
+  // Mismo flujo que PresupuestoMamparas:
+  //   1. GET /asociaciones → fila del modelo (por codart o por nombre) con
+  //      art1..10, cod1..10, cant1..10, margen1..10, form1..10.
+  //   2. Slots SIN fórmula: precio del artículo hijo desde /articulos/:cod
+  //      (se calcula precio × cant del slot × cantidad del pedido).
+  //   3. Slots CON fórmula: se calculan en el backend (/formulas/calcular)
+  //      con las variables del despensero (ver variablesDespensero).
+  // El margen de cada slot sale de margen${n} de la asociación (default 1 =
+  // sin margen). El margen general del modelo (form.margen) se aplica después
+  // sobre el total, como siempre en el despensero.
   useEffect(() => {
     if (!modelo?.codart) {
-      setSlotsFormulas([]);
-      setTotalSlots(0);
+      setAsociados([]);
       return;
     }
-    setCargandoSlots(true);
+    setCargandoAsociados(true);
+    setAsociados([]);
 
-    const evalExpr = (expr, vars) => {
-      if (!expr || !expr.trim()) return null;
-      try {
-        let e = expr;
-        Object.entries(vars).forEach(([k, v]) => {
-          e = e.replace(new RegExp(`\\b${k}\\b`, "gi"), v);
-        });
-        // eslint-disable-next-line no-new-func
-        const r = new Function(`"use strict"; return (${e});`)();
-        return isNaN(r) || !isFinite(r) ? 0 : Math.round(r * 100) / 100;
-      } catch {
-        return 0;
-      }
-    };
+    authFetch(`${API}/asociaciones`)
+      .then((r) => r.json())
+      .catch(() => [])
+      .then(async (dataAsoc) => {
+        if (!Array.isArray(dataAsoc)) return;
 
-    // Variables resueltas por el formulario del front — NO buscar en BD
-    const VARS_FORM = new Set([
-      "material",
-      "base",
-      "mano_obra",
-      "manoobra",
-      "vidrio",
-    ]);
+        const codartLower = String(modelo.codart).toLowerCase().trim();
+        const nombresModelo = [modelo.articulo, modelo.nombre, modelo.descripcion]
+          .filter(Boolean)
+          .map((s) => String(s).toLowerCase().trim());
 
-    // Extrae todos los codart que aparecen como precio_XXXX en una expresión
-    // Excluye las variables que ya están resueltas por el form
-    const extraerCodarts = (expr) => {
-      if (!expr) return [];
-      const matches = [...expr.matchAll(/precio_([A-Z0-9]+)/gi)];
-      return matches
-        .map((m) => m[1])
-        .filter((cod) => !VARS_FORM.has(cod.toLowerCase()));
-    };
-
-    Promise.all([
-      authFetch(
-        `${API}/asociaciones-form?codart=${encodeURIComponent(modelo.codart)}`,
-      )
-        .then((r) => r.json())
-        .catch(() => null),
-      authFetch(`${API}/formulas`)
-        .then((r) => r.json())
-        .catch(() => []),
-    ])
-      .then(async ([asocData, allFormulas]) => {
-        const todos = Array.isArray(asocData)
-          ? asocData
-          : asocData
-            ? [asocData]
-            : [];
-        const row =
-          todos.find(
-            (a) =>
-              (a.codart ?? a.CODART ?? "").toUpperCase() ===
-              (modelo.codart ?? "").toUpperCase(),
-          ) ?? null;
-        if (!row) {
-          setSlotsFormulas([]);
-          setTotalSlots(0);
-          return;
-        }
-
-        const formulasMap = {};
-        (Array.isArray(allFormulas) ? allFormulas : []).forEach((f) => {
-          const cod = f.codform ?? f.CODFORM ?? "";
-          if (cod) formulasMap[cod.toUpperCase()] = f;
-        });
-
-        // Armar slots sin evaluar todavía
-        const slotsRaw = [];
-        for (let i = 1; i <= 10; i++) {
-          const codform = row[`codf${i}`] ?? row[`CODF${i}`] ?? null;
-          const expresion = row[`form${i}`] ?? row[`FORM${i}`] ?? null;
-          if (!codform && !expresion) continue;
-
-          const fDef = codform ? formulasMap[codform.toUpperCase()] : null;
-          const nombre = fDef
-            ? (fDef.articulo ??
-              fDef.ARTICULO ??
-              fDef.nombre ??
-              fDef.NOMBRE ??
-              fDef.descripcion ??
-              codform)
-            : (codform ?? `Fórmula ${i}`);
-
-          // Siempre priorizar la fórmula actualizada de la tabla formulas (fDef),
-          // y solo usar la expresión guardada en asociaciones_form como fallback.
-          const exprFinal =
-            (fDef
-              ? (fDef.formula ?? fDef.FORMULA ?? fDef.expresion ?? "")
-              : "") ||
-            expresion ||
-            "";
-          slotsRaw.push({ codform, nombre, expresion: exprFinal, slot: i });
-        }
-
-        // Recolectar todos los codarts únicos usados como precio_XXXX en las expresiones
-        const todasExpresiones = slotsRaw.map((s) => s.expresion).join(" ");
-        const codartsBD = [...new Set(extraerCodarts(todasExpresiones))];
-
-        // Buscar precio de cada codart en la tabla articulos
-        const nuevosPrecios = {};
-        await Promise.all(
-          codartsBD.map(async (cod) => {
-            try {
-              const res = await authFetch(
-                `${API}/articulos/${encodeURIComponent(cod)}`,
-              );
-              const data = await res.json();
-              const row = Array.isArray(data) ? data[0] : data;
-              // Intentar todos los campos posibles de precio
-              let precio = NaN;
-              const camposPrecio = [
-                "PRECIO1",
-                "precio1",
-                "PRECIO",
-                "precio",
-                "PREC1",
-                "prec1",
-                "P1",
-                "p1",
-                "COSTO",
-                "costo",
-                "VALOR",
-                "valor",
-              ];
-              for (const campo of camposPrecio) {
-                const v = parseFloat(row?.[campo]);
-                if (!isNaN(v) && v > 0) {
-                  precio = v;
-                  break;
-                }
-              }
-              // Si sigue sin encontrar, escanear TODAS las claves del objeto
-              if (isNaN(precio) && row) {
-                for (const k of Object.keys(row)) {
-                  if (/prec|price|cost|valor/i.test(k)) {
-                    const v = parseFloat(row[k]);
-                    if (!isNaN(v) && v > 0) {
-                      precio = v;
-                      break;
-                    }
-                  }
-                }
-              }
-              if (!isNaN(precio)) nuevosPrecios[`precio_${cod}`] = precio;
-            } catch (e) {
-              /* artículo no encontrado, se ignora */
-            }
-          }),
+        const fila = dataAsoc.find(
+          (a) =>
+            (a.codart ?? "").toLowerCase().trim() === codartLower ||
+            nombresModelo.includes((a.articulo ?? "").toLowerCase().trim()),
         );
-        // Guardar en ref para re-evaluaciones posteriores (cambio de dimensiones)
-        preciosBD.current = { ...preciosBD.current, ...nuevosPrecios };
+        if (!fila) return;
 
-        const vars = {
-          ancho: Number(form.ancho),
-          alto: Number(form.alto),
-          profundo: Number(form.profundo),
-          profundidad: Number(form.profundo),
-          cantidad: Number(form.cantidad),
-          colocacion: Number(form.colocacion),
-          cant_estantes: Number(form.estantes) || 0,
-          estantes: Number(form.estantes) || 0,
-          precio_material: Number(form.materialPrecio) || 0,
-          precio_lateral_der:
-            form.lateralDer === "COLOR"
-              ? Number(form.materialPrecio) || 0
-              : form.lateralDer === "BLANCO"
-                ? Number(form.materialBlancoPrecio) || 0
-                : 0,
-          precio_lateral_izq:
-            form.lateralIzq === "COLOR"
-              ? Number(form.materialPrecio) || 0
-              : form.lateralIzq === "BLANCO"
-                ? Number(form.materialBlancoPrecio) || 0
-                : 0,
-          precio_base:
-            form.base === "COLOR"
-              ? Number(form.materialPrecio) || 0
-              : form.base === "BLANCO"
-                ? Number(form.materialBlancoPrecio) || 0
-                : 0,
-          precio_techo:
-            form.techo === "COLOR"
-              ? Number(form.materialPrecio) || 0
-              : form.techo === "BLANCO"
-                ? Number(form.materialBlancoPrecio) || 0
-                : 0,
-          precio_bisagra: Number(form.bisagraPrecio) || 0,
-          cant_bisagras: Number(form.bisagraCantidad) || 0,
-          lateral_der: form.lateralDer,
-          lateral_izq: form.lateralIzq,
-          base_color: form.base,
-          ...preciosBD.current, // ← precios de BD inyectados
-        };
+        const slotsCrudos = [];
+        for (let n = 1; n <= 10; n++) {
+          const art = fila[`art${n}`];
+          const cod = fila[`cod${n}`];
+          const codform = fila[`form${n}`] || null;
+          if (!art && !cod) continue;
+          slotsCrudos.push({ n, art, cod, codform });
+        }
 
-        const slots = slotsRaw.map((s) => ({
-          ...s,
-          resultado: evalExpr(s.expresion, vars),
-        }));
-        const suma = slots.reduce((a, s) => a + (s.resultado ?? 0), 0);
-        setSlotsFormulas(slots);
-        setTotalSlots(Math.round(suma * 100) / 100);
+        // Precio real de cada artículo hijo (solo se usa en los sin fórmula)
+        const datosPorSlot = {};
+        await Promise.all(
+          slotsCrudos
+            .filter((s) => s.cod)
+            .map((s) =>
+              authFetch(`${API}/articulos/${encodeURIComponent(s.cod)}`)
+                .then((r) => (r.ok ? r.json() : null))
+                .then((data) => {
+                  const row = Array.isArray(data) ? data[0] : data;
+                  if (row) datosPorSlot[s.n] = row;
+                })
+                .catch(() => {}),
+            ),
+        );
+
+        const num = (v) => parseFloat(String(v ?? "").replace(",", "."));
+
+        const slots = slotsCrudos.map(({ n, art, cod, codform }) => {
+          const datos = datosPorSlot[n];
+          const precio = codform ? 0 : num(datos?.precio) || 0;
+          const margen = num(fila[`margen${n}`]) || 1;
+          return {
+            slot: n,
+            art: art ?? cod,
+            cod,
+            precio,
+            cant: num(fila[`cant${n}`]) || 1,
+            codform,
+            directo: !codform,
+            margen,
+            resultadoBase: 0,
+            resultado: 0,
+            parciales: {},
+            error:
+              codform || precio > 0 ? "" : "Sin fórmula ni precio en Artículos",
+          };
+        });
+
+        setAsociados(slots);
       })
-      .finally(() => setCargandoSlots(false));
-
+      .finally(() => setCargandoAsociados(false));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [modelo?.codart]);
-
-  // Re-evaluar cuando cambian las dimensiones/vars del front (sin volver a fetchear)
-  useEffect(() => {
-    if (!slotsFormulas.length || cargandoInsumos) return;
-
-    const vars = {
-      ancho: Number(form.ancho),
-      alto: Number(form.alto),
-      profundo: Number(form.profundo),
-      profundidad: Number(form.profundo),
-      cantidad: Number(form.cantidad),
-      colocacion: Number(form.colocacion),
-      cant_estantes: Number(form.estantes) || 0,
-      estantes: Number(form.estantes) || 0,
-      precio_material: Number(form.materialPrecio) || 0,
-      precio_lateral_der:
-        form.lateralDer === "COLOR"
-          ? Number(form.materialPrecio) || 0
-          : form.lateralDer === "BLANCO"
-            ? Number(form.materialBlancoPrecio) || 0
-            : 0,
-      precio_lateral_izq:
-        form.lateralIzq === "COLOR"
-          ? Number(form.materialPrecio) || 0
-          : form.lateralIzq === "BLANCO"
-            ? Number(form.materialBlancoPrecio) || 0
-            : 0,
-      precio_base:
-        form.base === "COLOR"
-          ? Number(form.materialPrecio) || 0
-          : form.base === "BLANCO"
-            ? Number(form.materialBlancoPrecio) || 0
-            : 0,
-      precio_techo:
-        form.techo === "COLOR"
-          ? Number(form.materialPrecio) || 0
-          : form.techo === "BLANCO"
-            ? Number(form.materialBlancoPrecio) || 0
-            : 0,
-      ...preciosBD.current, // ← precios de BD ya cargados, sin refetchear
-    };
-
-    const evalExpr = (expr) => {
-      if (!expr || !expr.trim()) return null;
-      try {
-        let e = expr;
-        Object.entries(vars).forEach(([k, v]) => {
-          e = e.replace(new RegExp(`\\b${k}\\b`, "gi"), v);
-        });
-        // eslint-disable-next-line no-new-func
-        const r = new Function(`"use strict"; return (${e});`)();
-        return isNaN(r) || !isFinite(r) ? 0 : Math.round(r * 100) / 100;
-      } catch {
-        return 0;
-      }
-    };
-
-    const actualizados = slotsFormulas.map((s) => ({
-      ...s,
-      resultado: evalExpr(s.expresion),
-    }));
-    const suma = actualizados.reduce((a, s) => a + (s.resultado ?? 0), 0);
-    setSlotsFormulas(actualizados);
-    setTotalSlots(Math.round(suma * 100) / 100);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    slotsFormulas.length,
-    form.ancho,
-    form.alto,
-    form.profundo,
-    form.cantidad,
-    form.colocacion,
-    form.materialPrecio,
-    form.materialBlancoPrecio,
-    form.lateralDer,
-    form.lateralIzq,
-    form.base,
-    form.techo,
-    form.estantes,
-    cargandoInsumos,
-  ]);
 
   useEffect(() => {
     setCargandoInsumos(true);
@@ -544,43 +329,126 @@ export default function PresupuestoDespensero({ modelo: modeloRaw, onVolver }) {
       .finally(() => setCargandoInsumos(false));
   }, []);
 
-  // Calcular
-  const calcular = async () => {
-    if (!modelo?.codart && !modelo?.custom) {
-      setErrorCalc("Este modelo no tiene código de artículo configurado.");
-      return;
-    }
-    if (modelo?.custom) {
-      setResult({ subtotal: 0 });
-      return;
-    }
+  // ── Variables que reciben las fórmulas de las asociaciones ──────────────────
+  const precioSegun = (opcion) =>
+    opcion === "COLOR"
+      ? Number(form.materialPrecio) || 0
+      : opcion === "BLANCO"
+        ? Number(form.materialBlancoPrecio) || 0
+        : 0;
+
+  const variablesDespensero = () => ({
+    ancho: Number(form.ancho) || 0,
+    alto: Number(form.alto) || 0,
+    profundo: Number(form.profundo) || 0,
+    profundidad: Number(form.profundo) || 0,
+    cantidad: Number(form.cantidad) || 1,
+    colocacion: Number(form.colocacion) || 0,
+    estantes: Number(form.estantes) || 0,
+    cant_estantes: Number(form.estantes) || 0,
+    precio_material: Number(form.materialPrecio) || 0,
+    precio_material_blanco: Number(form.materialBlancoPrecio) || 0,
+    precio_lateral_der: precioSegun(form.lateralDer),
+    precio_lateral_izq: precioSegun(form.lateralIzq),
+    precio_base: precioSegun(form.base),
+    precio_techo: precioSegun(form.techo),
+    precio_bisagra: Number(form.bisagraPrecio) || 0,
+    cant_bisagras: Number(form.bisagraCantidad) || 0,
+  });
+
+  // ── Calcular asociados (copiado de PresupuestoMamparas) ─────────────────────
+  const calcular = async (slotsActuales) => {
+    const slots = slotsActuales ?? asociados;
+    if (!modelo?.codart || slots.length === 0) return;
+
     setErrorCalc("");
     setCalculando(true);
 
-    const { ancho, alto, profundo, cantidad, colocacion, materialPrecio } =
-      form;
-    const variables = {
-      ancho,
-      alto,
-      profundo,
-      profundidad: profundo,
-      cantidad,
-      colocacion,
-      estantes: Number(form.estantes) || 0,
-      cant_estantes: Number(form.estantes) || 0,
-      precio_material: Number(materialPrecio) || 0,
-      precio_base: modelo?.PRECIO_BASE ? parseFloat(modelo.PRECIO_BASE) : 0,
-    };
-
     try {
-      const res = await authFetch(`${API}/formulas/calcular`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ codart_modelo: modelo.codart, variables }),
+      const vars = variablesDespensero();
+      const cantTotal = vars.cantidad;
+
+      // Directos (sin fórmula): precio × cant del slot × cantidad del pedido
+      let nuevos = slots.map((a) => {
+        if (a.codform) return { ...a };
+        const base = (Number(a.precio) || 0) * (Number(a.cant) || 1) * cantTotal;
+        return {
+          ...a,
+          resultadoBase: base,
+          resultado: Math.round(base * (Number(a.margen) || 1)),
+          parciales: {},
+          error: base > 0 ? "" : "Sin fórmula ni precio",
+        };
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
-      setResult({ subtotal: data.resultado });
+
+      const slotsConFormula = nuevos.filter((a) => a.codform);
+      if (slotsConFormula.length > 0) {
+        // Textos de fórmulas para resolver dependencias FORM_XXX
+        const resFormulas = await authFetch(`${API}/formulas`)
+          .then((r) => r.json())
+          .catch(() => []);
+        const formulasTexto = {};
+        if (Array.isArray(resFormulas))
+          resFormulas.forEach((f) => {
+            formulasTexto[f.codform] = f.formula ?? "";
+          });
+        const getDeps = (cf) =>
+          (formulasTexto[cf] ?? "")
+            .match(/FORM_([A-Z0-9]+)/g)
+            ?.map((m) => m.replace("FORM_", "")) ?? [];
+
+        // Orden topológico para que FORM_XXX esté calculada antes de usarse
+        const codformsList = [...new Set(slotsConFormula.map((a) => a.codform))];
+        const ordenados = [];
+        const visitados = new Set();
+        const visitar = (cf) => {
+          if (visitados.has(cf)) return;
+          visitados.add(cf);
+          getDeps(cf).forEach((dep) => {
+            if (codformsList.includes(dep)) visitar(dep);
+          });
+          ordenados.push(cf);
+        };
+        codformsList.forEach(visitar);
+
+        const resultadosMap = {};
+        for (const codform of ordenados) {
+          for (let idx = 0; idx < nuevos.length; idx++) {
+            const asoc = nuevos[idx];
+            if (asoc.codform !== codform) continue;
+            const variables = {
+              ...vars,
+              precio: asoc.precio,
+              ...Object.fromEntries(
+                Object.entries(resultadosMap).map(([cf, v]) => [`FORM_${cf}`, v]),
+              ),
+            };
+            const res = await authFetch(`${API}/formulas/calcular`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ codform, codart_modelo: asoc.cod, variables }),
+            })
+              .then((r) => r.json())
+              .catch((err) => ({ error: err.message }));
+
+            if (res.error) {
+              nuevos[idx] = { ...asoc, resultadoBase: 0, resultado: 0, parciales: {}, error: res.error };
+            } else {
+              const base = res.resultado ?? 0;
+              resultadosMap[codform] = base;
+              nuevos[idx] = {
+                ...asoc,
+                resultadoBase: base,
+                resultado: Math.round(base * (Number(asoc.margen) || 1)),
+                parciales: res.parciales ?? {},
+                error: "",
+              };
+            }
+          }
+        }
+      }
+
+      setAsociados(nuevos);
     } catch (err) {
       setErrorCalc(err.message);
     } finally {
@@ -588,35 +456,41 @@ export default function PresupuestoDespensero({ modelo: modeloRaw, onVolver }) {
     }
   };
 
-  // Auto-calcular cuando cambian inputs
+  // Recalcular cuando cambian los datos del form o se cargan los asociados
   useEffect(() => {
-    if (!modelo?.codart) return;
+    if (!modelo?.codart || asociados.length === 0 || cargandoInsumos) return;
     calcular();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     modelo?.codart,
+    asociados.length,
+    cargandoInsumos,
     form.ancho,
     form.alto,
     form.profundo,
     form.cantidad,
     form.colocacion,
-    form.materialPrecio,
     form.estantes,
+    form.materialPrecio,
+    form.materialBlancoPrecio,
+    form.lateralDer,
+    form.lateralIzq,
+    form.base,
+    form.techo,
+    form.bisagraPrecio,
+    form.bisagraCantidad,
   ]);
 
   // Totales
+  const totalAsociados = asociados.reduce((acc, a) => acc + (a.resultado || 0), 0);
   const totalMaterial = Number(form.materialPrecio) || 0;
   const totalCorredera =
     (Number(form.correderaPrecio) || 0) * (Number(form.correderaCantidad) || 1);
   const totalBisagra =
     (Number(form.bisagraPrecio) || 0) * (Number(form.bisagraCantidad) || 0);
-  // El margen se aplica a TODOS los ítems (fórmulas + material + correderas + bisagras) ANTES de la colocación
+  // El margen general se aplica a TODO (asociados + material + correderas + bisagras) ANTES de la colocación
   const baseMargen =
-    result.subtotal +
-    totalSlots +
-    totalMaterial +
-    totalCorredera +
-    totalBisagra;
+    totalAsociados + totalMaterial + totalCorredera + totalBisagra;
   const totalMargen = (baseMargen * (Number(form.margen) || 0)) / 100;
   const total = baseMargen + totalMargen + Number(form.colocacion);
 
@@ -765,8 +639,12 @@ export default function PresupuestoDespensero({ modelo: modeloRaw, onVolver }) {
     </div>
     <div class="totals-wrap">
       <div class="totals-box">
-        <div class="totals-row"><span style="color:#6a8aa0">Subtotal</span><span style="font-weight:600">${formatPeso(result.subtotal)}</span></div>
-        ${totalSlots > 0 ? `<div class="totals-row"><span style="color:#6a8aa0">Fórmulas (${slotsFormulas.length} ítems)</span><span style="font-weight:600">${formatPeso(totalSlots)}</span></div>` : ""}
+        ${asociados
+          .filter((a) => a.resultado > 0)
+          .map((a) => `<div class="totals-row"><span style="color:#6a8aa0">${a.art}</span><span style="font-weight:600">${formatPeso(a.resultado)}</span></div>`)
+          .join("")}
+        ${totalMaterial > 0 ? `<div class="totals-row"><span style="color:#6a8aa0">Material</span><span style="font-weight:600">${formatPeso(totalMaterial)}</span></div>` : ""}
+        ${totalBisagra > 0 ? `<div class="totals-row"><span style="color:#6a8aa0">Bisagras</span><span style="font-weight:600">${formatPeso(totalBisagra)}</span></div>` : ""}
         ${Number(form.colocacion) > 0 ? `<div class="totals-row"><span style="color:#6a8aa0">Colocación</span><span style="font-weight:600">${formatPeso(form.colocacion)}</span></div>` : ""}
 
         ${totalCorredera > 0 ? `<div class="totals-row"><span style="color:#6a8aa0">Correderas</span><span style="font-weight:600">${formatPeso(totalCorredera)}</span></div>` : ""}
@@ -1639,7 +1517,7 @@ export default function PresupuestoDespensero({ modelo: modeloRaw, onVolver }) {
                 </div>
               </div>
 
-              {/* ── Fórmulas asociadas al artículo ── */}
+              {/* ── Artículos asociados al modelo (tabla asociaciones) ── */}
               {modelo?.codart && (
                 <div
                   style={{
@@ -1672,9 +1550,9 @@ export default function PresupuestoDespensero({ modelo: modeloRaw, onVolver }) {
                         color: "#fff",
                       }}
                     >
-                      🧮 Fórmulas asociadas
+                      🔗 Artículos asociados
                     </span>
-                    {cargandoSlots && (
+                    {cargandoAsociados && (
                       <span
                         style={{
                           fontSize: "11px",
@@ -1685,7 +1563,7 @@ export default function PresupuestoDespensero({ modelo: modeloRaw, onVolver }) {
                         ⏳ Calculando...
                       </span>
                     )}
-                    {!cargandoSlots && slotsFormulas.length > 0 && (
+                    {!cargandoAsociados && asociados.length > 0 && (
                       <span
                         style={{
                           fontFamily: "'Rajdhani',sans-serif",
@@ -1694,14 +1572,14 @@ export default function PresupuestoDespensero({ modelo: modeloRaw, onVolver }) {
                           letterSpacing: "0.08em",
                         }}
                       >
-                        {slotsFormulas.length} ítem
-                        {slotsFormulas.length !== 1 ? "s" : ""}
+                        {asociados.length} ítem
+                        {asociados.length !== 1 ? "s" : ""}
                       </span>
                     )}
                   </div>
 
                   {/* Sin datos */}
-                  {!cargandoSlots && slotsFormulas.length === 0 && (
+                  {!cargandoAsociados && asociados.length === 0 && (
                     <p
                       style={{
                         fontSize: "12px",
@@ -1710,112 +1588,123 @@ export default function PresupuestoDespensero({ modelo: modeloRaw, onVolver }) {
                         padding: "6px 2px",
                       }}
                     >
-                      Sin fórmulas asociadas para este artículo.
+                      Sin artículos asociados para este modelo (cargalo en Asociaciones).
                     </p>
                   )}
 
-                  {/* Filas de slots */}
-                  {slotsFormulas.map((slot, i) => (
-                    <div
-                      key={slot.slot ?? i}
-                      style={{
-                        background: "#fff",
-                        borderRadius: 7,
-                        border: "1px solid #e0eaf2",
-                        marginBottom: 7,
-                        padding: "10px 12px",
-                      }}
-                    >
-                      {/* Nombre + resultado */}
+                  {/* Filas de artículos asociados */}
+                  {asociados.map((a, i) => {
+                    const tieneParciales =
+                      a.parciales && Object.keys(a.parciales).length > 0;
+                    const expandido = parcialesExpandidos[a.slot];
+                    return (
                       <div
+                        key={a.slot ?? i}
                         style={{
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "space-between",
-                          gap: 8,
+                          background: "#fff",
+                          borderRadius: 7,
+                          border: "1px solid #e0eaf2",
+                          marginBottom: 7,
+                          padding: "10px 12px",
                         }}
                       >
-                        <div style={{ flex: 1, minWidth: 0 }}>
-                          <div
-                            style={{
-                              fontWeight: 700,
-                              fontSize: 13,
-                              color: "#0f2944",
-                              whiteSpace: "nowrap",
-                              overflow: "hidden",
-                              textOverflow: "ellipsis",
-                            }}
-                          >
-                            {slot.nombre}
-                          </div>
-                          {slot.codform && (
+                        <div
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: 8,
+                            cursor: tieneParciales ? "pointer" : "default",
+                          }}
+                          onClick={() =>
+                            tieneParciales &&
+                            setParcialesExpandidos((p) => ({
+                              ...p,
+                              [a.slot]: !p[a.slot],
+                            }))
+                          }
+                        >
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div
+                              style={{
+                                fontWeight: 700,
+                                fontSize: 13,
+                                color: "#0f2944",
+                                overflowWrap: "anywhere",
+                              }}
+                            >
+                              {tieneParciales && (
+                                <span style={{ marginRight: 5, color: "#2d7fc1", fontSize: 11 }}>
+                                  {expandido ? "▾" : "▸"}
+                                </span>
+                              )}
+                              {a.art}
+                            </div>
                             <div
                               style={{
                                 fontSize: "10px",
-                                color: "#4a8ab5",
+                                color: "#6a8aa0",
                                 fontFamily: "monospace",
                                 marginTop: 2,
-                                letterSpacing: "0.04em",
                               }}
                             >
-                              #{slot.codform}
+                              {a.cod}
+                              {a.codform ? (
+                                <span style={{ marginLeft: 6, background: "#fef3c7", color: "#92400e", borderRadius: 3, padding: "1px 5px", fontWeight: 700 }}>
+                                  {a.codform}
+                                </span>
+                              ) : a.precio > 0 ? (
+                                <span
+                                  style={{ marginLeft: 6, background: "#eff4ff", color: "#2563eb", borderRadius: 3, padding: "1px 5px", fontWeight: 700 }}
+                                  title="Sin fórmula: precio × cantidad"
+                                >
+                                  directo × {a.cant ?? 1}
+                                </span>
+                              ) : null}
+                              {Number(a.margen) !== 1 && (
+                                <span style={{ marginLeft: 6, color: "#059669", fontWeight: 700 }}>
+                                  × {a.margen}
+                                </span>
+                              )}
                             </div>
-                          )}
-                        </div>
-                        <div
-                          style={{
-                            fontFamily: "'Rajdhani',sans-serif",
-                            fontWeight: 700,
-                            fontSize: 16,
-                            color: slot.resultado > 0 ? "#0f2944" : "#b0c8d8",
-                            minWidth: 100,
-                            textAlign: "right",
-                            flexShrink: 0,
-                          }}
-                        >
-                          {slot.resultado != null
-                            ? formatPeso(slot.resultado)
-                            : "—"}
-                        </div>
-                      </div>
-
-                      {/* Expresión */}
-                      {slot.expresion && (
-                        <div
-                          style={{
-                            marginTop: 7,
-                            padding: "4px 8px",
-                            background: "#eaf3fb",
-                            border: "1px solid #b8d6ef",
-                            borderRadius: 5,
-                            fontSize: "11px",
-                            fontFamily: "monospace",
-                            color: "#1a4a70",
-                            wordBreak: "break-all",
-                            lineHeight: 1.5,
-                          }}
-                        >
-                          <span
+                            {a.error && (
+                              <div style={{ fontSize: 11, color: "#c0392b", fontStyle: "italic", marginTop: 2 }}>
+                                ⚠️ {a.error}
+                              </div>
+                            )}
+                          </div>
+                          <div
                             style={{
-                              fontSize: "9px",
+                              fontFamily: "'Rajdhani',sans-serif",
                               fontWeight: 700,
-                              letterSpacing: "0.1em",
-                              color: "#4a8ab5",
-                              textTransform: "uppercase",
-                              fontFamily: "'Source Sans 3',sans-serif",
-                              marginRight: 4,
+                              fontSize: 16,
+                              color: a.resultado > 0 ? "#0f2944" : "#b0c8d8",
+                              minWidth: 100,
+                              textAlign: "right",
+                              flexShrink: 0,
                             }}
                           >
-                            expr ·
-                          </span>
-                          {slot.expresion}
+                            {a.resultado > 0 ? formatPeso(a.resultado) : "—"}
+                          </div>
                         </div>
-                      )}
-                    </div>
-                  ))}
+                        {tieneParciales && expandido && (
+                          <div style={{ marginTop: 7, padding: "4px 8px", background: "#eaf3fb", border: "1px solid #b8d6ef", borderRadius: 5 }}>
+                            {Object.entries(a.parciales).map(([nombre, valor]) => (
+                              <div key={nombre} style={{ display: "flex", justifyContent: "space-between", fontSize: 11, fontFamily: "monospace", padding: "2px 0" }}>
+                                <span style={{ color: "#4a8ab5" }}>{nombre}</span>
+                                <span style={{ fontWeight: 600 }}>
+                                  {typeof valor === "number" ? formatPeso(Math.round(valor)) : String(valor)}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
 
-                  {/* Margen + Subtotal — justo debajo de la última fórmula */}
-                  {slotsFormulas.length > 0 && (
+                  {/* Margen + Subtotal — justo debajo del último artículo */}
+                  {asociados.length > 0 && (
                     <div
                       style={{
                         marginTop: 8,
