@@ -115,6 +115,13 @@ export default function TabCocina({
   const [cocinaSearch, setCocinaSearch] = useState("");
   const [cocinaSearchFocus, setCocinaSearchFocus] = useState(false);
   const [articulosFamilia, setArticulosFamilia] = useState([]);
+  // Al editar una fila, el buscador arranca con el artículo actual; hasta que
+  // el usuario no escriba, la lista muestra TODOS los artículos (si filtrara por
+  // el nombre actual solo aparecería ese mismo artículo y no se podría cambiar).
+  const [cocinaSearchTocada, setCocinaSearchTocada] = useState(false);
+  // Artículos de las OTRAS familias de cocina/placard, para poder elegir
+  // cualquier artículo codificado de Integral (ej. un despensero de otra familia).
+  const [articulosOtrasFamilias, setArticulosOtrasFamilias] = useState([]);
   // Modal "Importar proyecto de SketchUp" (ver ImportarSketchUp.jsx)
   const [mostrarImportarSketchUp, setMostrarImportarSketchUp] = useState(false);
 
@@ -139,6 +146,15 @@ export default function TabCocina({
       .then((r) => r.json())
       .then((data) => setArticulosFamilia(Array.isArray(data) ? data : []))
       .catch(() => {});
+    const otras = ["Bajomesada", "Alacena", "PLACARD"].filter((x) => x !== familiaBD);
+    Promise.all(
+      otras.map((fam) =>
+        authFetch(`${API}/articulos/por-familia?familia=${encodeURIComponent(fam)}`)
+          .then((r) => r.json())
+          .then((data) => (Array.isArray(data) ? data.map((a) => ({ ...a, _familia: fam })) : []))
+          .catch(() => []),
+      ),
+    ).then((listas) => setArticulosOtrasFamilias(listas.flat()));
   }, [cocinaFamilia]);
 
   // ── Helpers ───────────────────────────────────────────────
@@ -149,16 +165,28 @@ export default function TabCocina({
       .normalize("NFD")
       .replace(/[\u0300-\u036f]/g, "");
 
-  const productosFiltrados = articulosFamilia
-    .filter((a) => {
-      if (!cocinaSearch.trim()) return true;
-      const q = normalizar(cocinaSearch);
-      return (
-        normalizar(a.articulo).includes(q) ||
-        normalizar(a.codartint ?? a.CODARTINT ?? "").includes(q)
-      );
-    })
-    .slice(0, 30);
+  // Código del artículo en la línea activa (ej. 01DP4060), para mostrarlo y buscar por él
+  const codigoArticulo = (a) => {
+    const l = lineasActivas?.[0]?.linea;
+    return (l != null && a?.codartintPorLinea?.[String(l)]) || a?.codartint || a?.CODARTINT || "";
+  };
+  const coincideBusqueda = (a, q) =>
+    normalizar(a.articulo).includes(q) ||
+    normalizar(a.codartint ?? a.CODARTINT ?? "").includes(q) ||
+    Object.values(a.codartintPorLinea ?? {}).some((c) => normalizar(c).includes(q));
+  // Busca en la familia actual y, si hay texto, también en las otras familias
+  // (cocina y placard), así se puede elegir cualquier artículo codificado.
+  // Mientras se edita una fila y no se escribió nada, se muestra la lista completa.
+  const textoBusqueda = cocinaEditIdx !== null && !cocinaSearchTocada ? "" : cocinaSearch.trim();
+  const productosFiltrados = (() => {
+    const q = normalizar(textoBusqueda);
+    const propios = articulosFamilia.filter((a) => !q || coincideBusqueda(a, q));
+    const nombres = new Set(propios.map((a) => a.articulo));
+    const otros = q
+      ? articulosOtrasFamilias.filter((a) => !nombres.has(a.articulo) && coincideBusqueda(a, q))
+      : [];
+    return [...propios, ...otros].slice(0, 80);
+  })();
 
   // Para ítems ya guardados sin `area` (guardados antes de que se
   // empezara a persistir esa columna): busca el área del artículo por
@@ -242,6 +270,7 @@ export default function TabCocina({
     // artículos seguidos al mismo grupo sin tener que retipearlo.
     setCocinaFila((f) => ({ ...FILA_VACIA, grupo: f.grupo ?? "" }));
     setCocinaSearch("");
+    setCocinaSearchTocada(false);
   };
 
   const cocinaAgregarFila = () => {
@@ -282,6 +311,7 @@ export default function TabCocina({
     const fila = cocinaItems[cocinaFamilia][idx];
     setCocinaFila({ ...fila });
     setCocinaSearch(fila.articulo);
+    setCocinaSearchTocada(false);
     setCocinaEditIdx(idx);
   };
 
@@ -297,6 +327,7 @@ export default function TabCocina({
     if (fila) {
       setCocinaFila({ ...fila });
       setCocinaSearch(fila.articulo);
+      setCocinaSearchTocada(false);
       setCocinaEditIdx(idx);
     }
     setCocinaItemAEditar(null);
@@ -739,13 +770,17 @@ export default function TabCocina({
                       value={cocinaSearch}
                       onChange={(e) => {
                         setCocinaSearch(e.target.value);
+                        setCocinaSearchTocada(true);
                         setCocinaFila((f) => ({
                           ...f,
                           articulo: e.target.value,
                           precio: "",
                         }));
                       }}
-                      onFocus={() => setCocinaSearchFocus(true)}
+                      onFocus={(e) => {
+                        setCocinaSearchFocus(true);
+                        e.target.select();
+                      }}
                       onBlur={() =>
                         setTimeout(() => setCocinaSearchFocus(false), 150)
                       }
@@ -772,6 +807,8 @@ export default function TabCocina({
                             zIndex: 50,
                             boxShadow: "0 4px 12px #0002",
                             minWidth: 480,
+                            maxHeight: 320,
+                            overflowY: "auto",
                           }}
                         >
                           {productosFiltrados.map((p, pi) => {
@@ -873,6 +910,12 @@ export default function TabCocina({
                                 >
                                   {base}
                                 </span>
+                                {codigoArticulo(p) && (
+                                  <span style={{ marginLeft: 10, color: "#6699bb", fontSize: 11 }}>{codigoArticulo(p)}</span>
+                                )}
+                                {p._familia && (
+                                  <span style={{ marginLeft: 8, color: "#b07a00", fontSize: 10 }}>({p._familia})</span>
+                                )}
                               </div>
                             );
                           })}
@@ -1768,6 +1811,7 @@ export default function TabCocina({
                 value={cocinaSearch}
                 onChange={(e) => {
                   setCocinaSearch(e.target.value);
+                  setCocinaSearchTocada(true);
                   setCocinaFila((f) => ({
                     ...f,
                     articulo: e.target.value,
@@ -1877,6 +1921,12 @@ export default function TabCocina({
                         <span style={{ color: "#0a3a5c", fontWeight: 600 }}>
                           {base}
                         </span>
+                        {codigoArticulo(p) && (
+                          <span style={{ marginLeft: 10, color: "#6699bb", fontSize: 11 }}>{codigoArticulo(p)}</span>
+                        )}
+                        {p._familia && (
+                          <span style={{ marginLeft: 8, color: "#b07a00", fontSize: 10 }}>({p._familia})</span>
+                        )}
                       </div>
                     );
                   })}
