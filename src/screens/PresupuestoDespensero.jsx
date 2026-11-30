@@ -32,6 +32,8 @@ export default function PresupuestoDespensero({ modelo: modeloRaw, onVolver }) {
     bisagra: "",
     bisagraPrecio: 0,
     bisagraCantidad: 2,
+    // Cantidad de estantes: llega a las fórmulas como variable "estantes" (y "cant_estantes")
+    estantes: 4,
     lateralDer: "COLOR",
     lateralIzq: "COLOR",
     base: "COLOR",
@@ -337,6 +339,8 @@ export default function PresupuestoDespensero({ modelo: modeloRaw, onVolver }) {
           profundidad: Number(form.profundo),
           cantidad: Number(form.cantidad),
           colocacion: Number(form.colocacion),
+          cant_estantes: Number(form.estantes) || 0,
+          estantes: Number(form.estantes) || 0,
           precio_material: Number(form.materialPrecio) || 0,
           precio_lateral_der:
             form.lateralDer === "COLOR"
@@ -394,6 +398,8 @@ export default function PresupuestoDespensero({ modelo: modeloRaw, onVolver }) {
       profundidad: Number(form.profundo),
       cantidad: Number(form.cantidad),
       colocacion: Number(form.colocacion),
+      cant_estantes: Number(form.estantes) || 0,
+      estantes: Number(form.estantes) || 0,
       precio_material: Number(form.materialPrecio) || 0,
       precio_lateral_der:
         form.lateralDer === "COLOR"
@@ -458,6 +464,7 @@ export default function PresupuestoDespensero({ modelo: modeloRaw, onVolver }) {
     form.lateralIzq,
     form.base,
     form.techo,
+    form.estantes,
     cargandoInsumos,
   ]);
 
@@ -559,6 +566,8 @@ export default function PresupuestoDespensero({ modelo: modeloRaw, onVolver }) {
       profundidad: profundo,
       cantidad,
       colocacion,
+      estantes: Number(form.estantes) || 0,
+      cant_estantes: Number(form.estantes) || 0,
       precio_material: Number(materialPrecio) || 0,
       precio_base: modelo?.PRECIO_BASE ? parseFloat(modelo.PRECIO_BASE) : 0,
     };
@@ -592,6 +601,7 @@ export default function PresupuestoDespensero({ modelo: modeloRaw, onVolver }) {
     form.cantidad,
     form.colocacion,
     form.materialPrecio,
+    form.estantes,
   ]);
 
   // Totales
@@ -749,6 +759,7 @@ export default function PresupuestoDespensero({ modelo: modeloRaw, onVolver }) {
       <div class="info-row"><span class="info-label">Modelo</span><span class="info-value">${modelo?.nombre ?? "Personalizado"}</span></div>
       <div class="info-row"><span class="info-label">Cantidad</span><span class="info-value">${form.cantidad} unidad(es)</span></div>
       <div class="info-row"><span class="info-label">Medidas</span><span class="info-value">${form.ancho} × ${form.alto} × ${form.profundo} cm</span></div>
+      <div class="info-row"><span class="info-label">Estantes</span><span class="info-value">${Number(form.estantes) || 0}</span></div>
       ${form.material ? `<div class="info-row"><span class="info-label">Material</span><span class="info-value">${form.material}</span></div>` : ""}
       ${form.corredera ? `<div class="info-row"><span class="info-label">Correderas</span><span class="info-value">${form.corredera} × ${form.correderaCantidad} u.</span></div>` : ""}
     </div>
@@ -1485,6 +1496,45 @@ export default function PresupuestoDespensero({ modelo: modeloRaw, onVolver }) {
                     </span>
                   </div>
                 )}
+              </div>
+
+              {/* Estantes: cantidad que usan las fórmulas (variable "estantes") */}
+              <div className="field">
+                <span className="label-text">📚 ESTANTES</span>
+                <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 6 }}>
+                  <button
+                    type="button"
+                    className="input"
+                    style={{ width: 40, cursor: "pointer", textAlign: "center" }}
+                    onClick={() => setForm((prev) => ({ ...prev, estantes: Math.max(0, (Number(prev.estantes) || 0) - 1) }))}
+                  >
+                    −
+                  </button>
+                  <input
+                    className="input"
+                    type="number"
+                    min="0"
+                    style={{ width: 80, textAlign: "center" }}
+                    value={form.estantes}
+                    onChange={(e) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        estantes: e.target.value === "" ? "" : Math.max(0, Math.round(Number(e.target.value))),
+                      }))
+                    }
+                  />
+                  <button
+                    type="button"
+                    className="input"
+                    style={{ width: 40, cursor: "pointer", textAlign: "center" }}
+                    onClick={() => setForm((prev) => ({ ...prev, estantes: (Number(prev.estantes) || 0) + 1 }))}
+                  >
+                    +
+                  </button>
+                  <span style={{ fontSize: "12px", color: "#6a8aa0" }}>
+                    en las fórmulas: <b>estantes</b>
+                  </span>
+                </div>
               </div>
 
               {/* Laterales y Base */}
