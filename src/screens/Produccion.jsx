@@ -79,6 +79,20 @@ function useIsMobile(breakpoint = 640) {
   return isMobile;
 }
 
+// Código de producción "parecido": mayúsculas y sin los caracteres que se
+// confunden al leerlo en la etiqueta o en pantalla (Z/2, O/0, I/L/1, S/5,
+// B/8). Así "CN27" encuentra "CNZ7". Misma regla que el backend
+// (modulo-imagenes.routes.js) al subir los planos desde DOMUS2.
+const codSimil = (c) =>
+  String(c ?? "")
+    .trim()
+    .toUpperCase()
+    .replace(/Z/g, "2")
+    .replace(/O/g, "0")
+    .replace(/[IL]/g, "1")
+    .replace(/S/g, "5")
+    .replace(/B/g, "8");
+
 // ── Buscador con debounce ─────────────────────────────────────────────────
 //
 // El texto que se tipea vive acá (estado local), no en Produccion: así cada
@@ -1530,9 +1544,9 @@ export default function Produccion({ authFetch, token, onInicio }) {
   const handleCodigoDetectado = (codigo) => {
     setEscaneando(false);
     const limpio = codigo.trim();
-    const fila = rows.find(
-      (r) => (r.codpro ?? "").toLowerCase() === limpio.toLowerCase(),
-    );
+    const fila =
+      rows.find((r) => (r.codpro ?? "").toLowerCase() === limpio.toLowerCase()) ??
+      rows.find((r) => codSimil(r.codpro) === codSimil(limpio));
     if (fila) {
       setDetalle(fila);
     } else {
@@ -1588,6 +1602,7 @@ export default function Produccion({ authFetch, token, onInicio }) {
   };
 
   const q = search.toLowerCase();
+  const qSimil = codSimil(search);
   // Texto del código de producción elegido en cada fila (código + descripción),
   // tomado de la tabla de códigos por `codigo_produccion_id`: así el buscador
   // lo encuentra aunque `row.modulo` (texto guardado en la fila) esté
@@ -1603,6 +1618,7 @@ export default function Produccion({ authFetch, token, onInicio }) {
       cumpleEtapa(r) &&
       cumpleGrupo(r) &&
       ((r.codpro ?? "").toLowerCase().includes(q) ||
+        (qSimil !== "" && codSimil(r.codpro).includes(qSimil)) ||
         (r.codartint ?? "").toLowerCase().includes(q) ||
         (textoCodigoPorId.get(String(r.codigo_produccion_id)) ?? "").includes(q) ||
         (r.cliente_nombre ?? "").toLowerCase().includes(q) ||
