@@ -110,9 +110,11 @@ export default function PresupuestoWallPanel({ onVolver, token, onAgregarAPresup
             const codform = f[`form${i}`] ?? f[`FORM${i}`];
             const ca = f[`cant${i}`] ?? f[`CANT${i}`];
             const mg = f[`margen${i}`] ?? f[`MARGEN${i}`];
+            const codArt = f[`cod${i}`] ?? f[`COD${i}`];
             if (codform)
               slots.push({
                 titulo: nombreArt ?? `Fórmula ${i}`,
+                cod: codArt ?? null, // material del slot → precio_material en la fórmula
                 codform,
                 cantidad: parseFloat(ca) || 1,
                 margen: parseFloat(mg) || 0,
@@ -262,6 +264,12 @@ export default function PresupuestoWallPanel({ onVolver, token, onAgregarAPresup
           body: JSON.stringify({
             codform,
             codart_modelo: "WALLPANEL",
+            // material del slot que usa esta fórmula (ej. Fibro Plus en SUPERFIC):
+            // el backend lo expone como precio_material / ancho_material / alto_material
+            codart_material:
+              asociados.find(
+                (a) => (a.codform ?? a.CODFORM ?? a.formula ?? a.FORMULA) === codform,
+              )?.cod || undefined,
             variables,
           }),
         })

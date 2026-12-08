@@ -1242,6 +1242,44 @@ export default function Formulas({
               </code>
               <br />
               <strong style={{ color: "#0a3a5c" }}>
+                Material del slot
+              </strong>{" "}
+              (el artículo cargado en el slot de la asociación; la misma fórmula sirve para cualquier material):
+              <br />
+              <code
+                style={{
+                  background: "#fdf0d5",
+                  padding: "1px 5px",
+                  borderRadius: 3,
+                  marginRight: 4,
+                }}
+              >
+                precio_material
+              </code>
+              <code
+                style={{
+                  background: "#fdf0d5",
+                  padding: "1px 5px",
+                  borderRadius: 3,
+                  marginRight: 4,
+                }}
+              >
+                ancho_material
+              </code>
+              <code
+                style={{
+                  background: "#fdf0d5",
+                  padding: "1px 5px",
+                  borderRadius: 3,
+                }}
+              >
+                alto_material
+              </code>
+              <span style={{ fontSize: 10, color: "#8a6a20" }}>
+                {" "}ej: ancho * alto / 10000 * precio_material (al verificar usa precio_material = 1000)
+              </span>
+              <br />
+              <strong style={{ color: "#0a3a5c" }}>
                 Variables de artículo
               </strong>{" "}
               (datos traídos de la BD):
