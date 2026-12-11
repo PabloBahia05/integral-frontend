@@ -1037,11 +1037,25 @@ export default function PresupuestoNuevo({
         `${API}/tabla-presupuestos/confirmar/${numeroPres}/${revision}`,
         { method: "PUT" },
       );
-      if (!r.ok) throw new Error("Error al confirmar");
+      if (!r.ok) {
+        // el backend devuelve { error } con el motivo real: se muestra en vez de un genérico
+        let motivo = "";
+        try {
+          const dataErr = await r.json();
+          motivo = dataErr?.error ?? "";
+        } catch {
+          motivo = "";
+        }
+        throw new Error(motivo || `Error al confirmar (HTTP ${r.status})`);
+      }
       setConfirmado(true);
     } catch (err) {
       console.error("Error confirmando presupuesto:", err);
-      setError("No se pudo confirmar el presupuesto. Probá de nuevo.");
+      setError(
+        "No se pudo confirmar el presupuesto: " +
+          (err?.message || "error desconocido") +
+          ". Probá de nuevo.",
+      );
     } finally {
       setConfirmando(false);
     }
