@@ -14,6 +14,31 @@ function hoy() {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
+function fechaISO(d) {
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+// Mañana en adelante (mínimo seleccionable para el programa)
+function manana() {
+  const d = new Date();
+  d.setDate(d.getDate() + 1);
+  return fechaISO(d);
+}
+
+// Próximo día hábil (lunes a viernes): el sábado o domingo propone el lunes
+function proximoHabil() {
+  const d = new Date();
+  do { d.setDate(d.getDate() + 1); } while (d.getDay() === 0 || d.getDay() === 6);
+  return fechaISO(d);
+}
+
+const DIAS = ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"];
+function fmtFechaLarga(iso) {
+  const [y, m, d] = iso.split("-").map(Number);
+  const f = new Date(y, m - 1, d);
+  return `${DIAS[f.getDay()]} ${pad(d)}/${pad(m)}`;
+}
+
 // Igual que en Anviz.jsx: la primera fichada de cada usuario en el día es entrada y
 // después alterna salida/entrada. Opera sobre las fichadas ordenadas por timestamp.
 function asignarDirecciones(fichadas) {
@@ -58,6 +83,9 @@ export default function TareasOperarios({ onBack, puedoEditar = false }) {
   const [error, setError] = useState(null);
   const [ultimaAct, setUltimaAct] = useState(null);
   const [conectado, setConectado] = useState(true);
+  const [vista, setVista] = useState("hoy"); // "hoy" | "programa"
+  const [fechaProg, setFechaProg] = useState(proximoHabil);
+  const [programa, setPrograma] = useState({}); // empleado_id → fila de tareas_programadas
   const cancelRef = useRef(false);
 
   const pedir = useCallback(async (path) => {
@@ -89,6 +117,27 @@ export default function TareasOperarios({ onBack, puedoEditar = false }) {
       setFichadasHoy(asignarDirecciones(Array.isArray(data) ? data : []));
     } catch {}
   }, [pedir]);
+
+  const cargarPrograma = useCallback(async (fecha) => {
+    try {
+      const rows = await pedir(`/tareas-operarios/programa?fecha=${fecha}`);
+      const mapa = {};
+      (Array.isArray(rows) ? rows : []).forEach((r) => { mapa[r.empleado_id] = r; });
+      setPrograma(mapa);
+    } catch (e) {
+      setError(e.message);
+    }
+  }, [pedir]);
+
+  // El programa se carga al entrar a esa vista o cambiar la fecha, y se refresca cada 20 s
+  // (por si otro supervisor lo está cargando al mismo tiempo)
+  useEffect(() => {
+    if (vista !== "programa") return;
+    setPrograma({});
+    cargarPrograma(fechaProg);
+    const iv = setInterval(() => { if (!document.hidden) cargarPrograma(fechaProg); }, POLL_PRESENCIA_MS);
+    return () => clearInterval(iv);
+  }, [vista, fechaProg, cargarPrograma]);
 
   const cargarSugerencias = useCallback(async () => {
     try {
@@ -149,44 +198,54 @@ export default function TareasOperarios({ onBack, puedoEditar = false }) {
     return set;
   }, [fichadasHoy]);
 
+  const esPrograma = vista === "programa";
+  // Para programar o editar no importa quién está fichado: se listan todos los operarios
+  const filtrarPresentes = soloPresentes && !esPrograma && !editando;
+
   const filas = useMemo(() => {
     return empleados
       .map((u) => {
         const t = tareas[u.id] || null;
+        const pr = programa[u.id] || null;
         return {
           id: u.id,
           nombre: `${u.apellido ?? ""} ${u.nombre ?? ""}`.trim() || `Empleado ${u.id}`,
           dentro: presentes.has(String(u.id)),
-          tarea: t?.tarea ?? "",
-          desde: t?.desde ?? null,
-          asignadaPor: t?.asignada_por ?? null,
+          tarea: esPrograma ? (pr?.tarea ?? "") : (t?.tarea ?? ""),
+          desde: esPrograma ? null : (t?.desde ?? null),
+          asignadaPor: esPrograma ? (pr?.asignada_por ?? null) : (t?.asignada_por ?? null),
+          tareaActual: t?.tarea ?? "",
         };
       })
-      .filter((f) => !soloPresentes || f.dentro)
+      .filter((f) => !filtrarPresentes || f.dentro)
       .sort((a, b) => {
-        if (a.dentro !== b.dentro) return a.dentro ? -1 : 1;
+        if (!esPrograma && a.dentro !== b.dentro) return a.dentro ? -1 : 1;
         return a.nombre.localeCompare(b.nombre);
       });
-  }, [empleados, tareas, presentes, soloPresentes]);
+  }, [empleados, tareas, programa, presentes, filtrarPresentes, esPrograma]);
 
   const totalPresentes = empleados.filter((u) => presentes.has(String(u.id))).length;
   const conTarea = filas.filter((f) => f.tarea).length;
 
   async function guardarTarea(id, texto) {
     const tarea = String(texto ?? "").trim();
-    const actual = tareas[id]?.tarea ?? "";
+    const actual = (esPrograma ? programa[id]?.tarea : tareas[id]?.tarea) ?? "";
     setCelda(null);
     if (tarea === actual) return;
     setGuardando(id);
     setError(null);
     try {
-      const res = await authRef.current(`${API}/tareas-operarios/${id}`, {
+      const url = esPrograma
+        ? `${API}/tareas-operarios/programa/${id}`
+        : `${API}/tareas-operarios/${id}`;
+      const res = await authRef.current(url, {
         method: "PUT",
-        body: JSON.stringify({ tarea }),
+        body: JSON.stringify(esPrograma ? { fecha: fechaProg, tarea } : { tarea }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "No se pudo guardar la tarea");
-      await cargarTareas();
+      if (esPrograma) await cargarPrograma(fechaProg);
+      else await cargarTareas();
       cargarSugerencias();
     } catch (e) {
       setError(e.message);
@@ -219,13 +278,41 @@ export default function TareasOperarios({ onBack, puedoEditar = false }) {
           </div>
         </div>
         <div style={s.headerRight}>
-          <button
-            style={soloPresentes ? s.btnOn : s.btnOff}
-            onClick={() => setSoloPresentes((v) => !v)}
-            title="Alterna entre mostrar solo a quienes están fichados adentro o a todos"
-          >
-            {soloPresentes ? "Solo presentes" : "Mostrando todos"}
-          </button>
+          <div style={s.segmento}>
+            <button
+              style={!esPrograma ? s.segOn : s.segOff}
+              onClick={() => { setVista("hoy"); setCelda(null); }}
+            >
+              Hoy
+            </button>
+            <button
+              style={esPrograma ? s.segOn : s.segOff}
+              onClick={() => { setVista("programa"); setCelda(null); }}
+              title="Cargar las tareas de un día siguiente, estén o no presentes los operarios"
+            >
+              📅 Programa
+            </button>
+          </div>
+          {esPrograma ? (
+            <input
+              type="date"
+              style={s.inputFecha}
+              value={fechaProg}
+              min={manana()}
+              onChange={(e) => { if (e.target.value) { setFechaProg(e.target.value); setCelda(null); } }}
+            />
+          ) : (
+            <button
+              style={soloPresentes && !editando ? s.btnOn : s.btnOff}
+              onClick={() => setSoloPresentes((v) => !v)}
+              disabled={editando}
+              title={editando
+                ? "Mientras editás se muestran todos los operarios"
+                : "Alterna entre mostrar solo a quienes están fichados adentro o a todos"}
+            >
+              {editando ? "Mostrando todos" : soloPresentes ? "Solo presentes" : "Mostrando todos"}
+            </button>
+          )}
           {puedoEditar && (
             <button
               style={editando ? s.btnEditOn : s.btnOff}
@@ -239,6 +326,14 @@ export default function TareasOperarios({ onBack, puedoEditar = false }) {
 
       {error && <div style={s.error}>⚠️ {error}</div>}
 
+      {esPrograma && (
+        <div style={s.aviso}>
+          📅 Programa del <b>{fmtFechaLarga(fechaProg)}</b>: estas tareas pasan solas a la vista Hoy
+          cuando empieza ese día.
+          {puedoEditar && !editando ? " Tocá “✏️ Editar tareas” para cargarlas." : ""}
+        </div>
+      )}
+
       <datalist id="tareas-sugeridas">
         {sugerencias.map((t) => <option key={t} value={t} />)}
       </datalist>
@@ -246,14 +341,14 @@ export default function TareasOperarios({ onBack, puedoEditar = false }) {
       <div style={s.tabla}>
         <div style={s.thead}>
           <div>OPERARIO</div>
-          <div>TAREA</div>
+          <div>{esPrograma ? `TAREA PROGRAMADA · ${fmtFechaLarga(fechaProg).toUpperCase()}` : "TAREA"}</div>
         </div>
 
         {filas.length === 0 && (
           <div style={s.vacio}>
             {empleados.length === 0
               ? "Cargando operarios..."
-              : soloPresentes
+              : filtrarPresentes
                 ? "No hay operarios fichados adentro en este momento. Tocá “Solo presentes” para ver a todos."
                 : "No hay operarios para mostrar."}
           </div>
@@ -262,7 +357,7 @@ export default function TareasOperarios({ onBack, puedoEditar = false }) {
         {filas.map((f) => {
           const editandoEsta = celda && celda.id === f.id;
           return (
-            <div key={f.id} style={{ ...s.fila, opacity: f.dentro ? 1 : 0.55 }}>
+            <div key={f.id} style={{ ...s.fila, opacity: f.dentro || esPrograma ? 1 : 0.55 }}>
               <div style={s.celdaNombre}>
                 <span style={{ color: f.dentro ? "#4ade80" : "#64748b", marginRight: 10 }}>●</span>
                 {f.nombre}
@@ -295,11 +390,21 @@ export default function TareasOperarios({ onBack, puedoEditar = false }) {
                       <div style={f.tarea ? s.tareaTexto : s.sinTarea}>
                         {guardando === f.id ? "Guardando..." : f.tarea || (editando && puedoEditar ? "Tocá para asignar" : "— sin tarea —")}
                       </div>
-                      {f.tarea && (
-                        <div style={s.tareaMeta}>
-                          {fmtDesde(f.desde)}
-                          {f.asignadaPor ? ` · asignó ${f.asignadaPor}` : ""}
-                        </div>
+                      {esPrograma ? (
+                        (f.tarea && f.asignadaPor) || f.tareaActual ? (
+                          <div style={s.tareaMeta}>
+                            {f.tarea && f.asignadaPor ? `programó ${f.asignadaPor}` : ""}
+                            {f.tarea && f.asignadaPor && f.tareaActual ? " · " : ""}
+                            {f.tareaActual ? `hoy: ${f.tareaActual}` : ""}
+                          </div>
+                        ) : null
+                      ) : (
+                        f.tarea && (
+                          <div style={s.tareaMeta}>
+                            {fmtDesde(f.desde)}
+                            {f.asignadaPor ? ` · asignó ${f.asignadaPor}` : ""}
+                          </div>
+                        )
                       )}
                     </div>
                     {editando && puedoEditar && f.tarea && (
@@ -351,6 +456,25 @@ const s = {
   btnEditOn: {
     background: "#1e1b4b", border: "1px solid #4361ee", borderRadius: 8,
     padding: "8px 14px", cursor: "pointer", color: "#818cf8", fontSize: 13, fontWeight: 600,
+  },
+  segmento: {
+    display: "flex", border: "1px solid #334155", borderRadius: 8, overflow: "hidden",
+  },
+  segOn: {
+    background: "#1e1b4b", border: "none", padding: "8px 14px", cursor: "pointer",
+    color: "#818cf8", fontSize: 13, fontWeight: 700,
+  },
+  segOff: {
+    background: "#1e293b", border: "none", padding: "8px 14px", cursor: "pointer",
+    color: "#94a3b8", fontSize: 13, fontWeight: 600,
+  },
+  inputFecha: {
+    background: "#1e293b", border: "1px solid #334155", borderRadius: 8,
+    padding: "7px 10px", color: "#f1f5f9", fontSize: 13, colorScheme: "dark",
+  },
+  aviso: {
+    background: "#1e1b4b80", border: "1px solid #4361ee55", borderRadius: 8,
+    padding: "10px 14px", fontSize: 13, color: "#c7d2fe", marginBottom: 14,
   },
   error: {
     background: "#450a0a80", border: "1px solid #f8717144", borderRadius: 8,
