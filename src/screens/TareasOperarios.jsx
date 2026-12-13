@@ -65,6 +65,70 @@ function fmtDesde(iso) {
   return `desde ${pad(d.getDate())}/${pad(d.getMonth() + 1)} ${hora}`;
 }
 
+// ─── Calendario mensual del programa ─────────────────────────────────────────
+// Lunes primero. Días pasados y hoy deshabilitados (lo de hoy se carga en la vista Hoy).
+// Cada día con tareas programadas muestra la cantidad.
+const MESES = ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio",
+  "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"];
+
+function CalendarioPrograma({ seleccion, onElegir, mes, onMes, conteos }) {
+  const [y, m] = mes; // m: 0..11
+  const primero = new Date(y, m, 1);
+  const offset = (primero.getDay() + 6) % 7; // lunes = 0
+  const diasMes = new Date(y, m + 1, 0).getDate();
+  const minimo = manana();
+  const hoyStr = fechaISO(new Date());
+
+  const celdas = [];
+  for (let i = 0; i < offset; i++) celdas.push(null);
+  for (let d = 1; d <= diasMes; d++) celdas.push(`${y}-${pad(m + 1)}-${pad(d)}`);
+
+  const mover = (delta) => {
+    const f = new Date(y, m + delta, 1);
+    onMes([f.getFullYear(), f.getMonth()]);
+  };
+
+  return (
+    <div style={s.cal}>
+      <div style={s.calHead}>
+        <button style={s.calNav} onClick={() => mover(-1)} title="Mes anterior">◀</button>
+        <div style={s.calTitulo}>{MESES[m]} {y}</div>
+        <button style={s.calNav} onClick={() => mover(1)} title="Mes siguiente">▶</button>
+      </div>
+      <div style={s.calGrid}>
+        {["L", "M", "M", "J", "V", "S", "D"].map((d, i) => (
+          <div key={i} style={s.calDiaSemana}>{d}</div>
+        ))}
+        {celdas.map((f, i) => {
+          if (!f) return <div key={`v${i}`} />;
+          const pasado = f < minimo;
+          const sel = f === seleccion;
+          const finde = i % 7 >= 5;
+          const cant = conteos[f] || 0;
+          return (
+            <button
+              key={f}
+              disabled={pasado}
+              onClick={() => onElegir(f)}
+              title={cant ? `${cant} tarea${cant > 1 ? "s" : ""} programada${cant > 1 ? "s" : ""}` : ""}
+              style={{
+                ...s.calDia,
+                ...(finde ? s.calFinde : null),
+                ...(pasado ? s.calPasado : null),
+                ...(f === hoyStr ? s.calHoy : null),
+                ...(sel ? s.calSel : null),
+              }}
+            >
+              <span>{Number(f.slice(8))}</span>
+              {cant > 0 && <span style={sel ? s.calBadgeSel : s.calBadge}>{cant}</span>}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 export default function TareasOperarios({ onBack, puedoEditar = false }) {
   const { authFetch } = useAuth();
   // authFetch puede cambiar de identidad en cada render: se guarda en un ref para que los
@@ -86,6 +150,11 @@ export default function TareasOperarios({ onBack, puedoEditar = false }) {
   const [vista, setVista] = useState("hoy"); // "hoy" | "programa"
   const [fechaProg, setFechaProg] = useState(proximoHabil);
   const [programa, setPrograma] = useState({}); // empleado_id → fila de tareas_programadas
+  const [mesCal, setMesCal] = useState(() => {
+    const [y, m] = proximoHabil().split("-").map(Number);
+    return [y, m - 1];
+  });
+  const [conteos, setConteos] = useState({}); // "YYYY-MM-DD" → cantidad programada
   const cancelRef = useRef(false);
 
   const pedir = useCallback(async (path) => {
@@ -128,6 +197,22 @@ export default function TareasOperarios({ onBack, puedoEditar = false }) {
       setError(e.message);
     }
   }, [pedir]);
+
+  const cargarConteos = useCallback(async () => {
+    const [y, m] = mesCal;
+    const desde = `${y}-${pad(m + 1)}-01`;
+    const hasta = `${y}-${pad(m + 1)}-${pad(new Date(y, m + 1, 0).getDate())}`;
+    try {
+      const rows = await pedir(`/tareas-operarios/programa/dias?desde=${desde}&hasta=${hasta}`);
+      const mapa = {};
+      (Array.isArray(rows) ? rows : []).forEach((r) => { mapa[r.fecha] = r.cant; });
+      setConteos(mapa);
+    } catch {}
+  }, [pedir, mesCal]);
+
+  useEffect(() => {
+    if (vista === "programa") cargarConteos();
+  }, [vista, cargarConteos]);
 
   // El programa se carga al entrar a esa vista o cambiar la fecha, y se refresca cada 20 s
   // (por si otro supervisor lo está cargando al mismo tiempo)
@@ -244,7 +329,7 @@ export default function TareasOperarios({ onBack, puedoEditar = false }) {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "No se pudo guardar la tarea");
-      if (esPrograma) await cargarPrograma(fechaProg);
+      if (esPrograma) { await cargarPrograma(fechaProg); cargarConteos(); }
       else await cargarTareas();
       cargarSugerencias();
     } catch (e) {
@@ -293,15 +378,7 @@ export default function TareasOperarios({ onBack, puedoEditar = false }) {
               📅 Programa
             </button>
           </div>
-          {esPrograma ? (
-            <input
-              type="date"
-              style={s.inputFecha}
-              value={fechaProg}
-              min={manana()}
-              onChange={(e) => { if (e.target.value) { setFechaProg(e.target.value); setCelda(null); } }}
-            />
-          ) : (
+          {esPrograma ? null : (
             <button
               style={soloPresentes && !editando ? s.btnOn : s.btnOff}
               onClick={() => setSoloPresentes((v) => !v)}
@@ -325,6 +402,16 @@ export default function TareasOperarios({ onBack, puedoEditar = false }) {
       </div>
 
       {error && <div style={s.error}>⚠️ {error}</div>}
+
+      {esPrograma && (
+        <CalendarioPrograma
+          seleccion={fechaProg}
+          onElegir={(f) => { setFechaProg(f); setCelda(null); }}
+          mes={mesCal}
+          onMes={setMesCal}
+          conteos={conteos}
+        />
+      )}
 
       {esPrograma && (
         <div style={s.aviso}>
@@ -467,6 +554,35 @@ const s = {
   segOff: {
     background: "#1e293b", border: "none", padding: "8px 14px", cursor: "pointer",
     color: "#94a3b8", fontSize: 13, fontWeight: 600,
+  },
+  cal: {
+    background: "#1e293b", border: "1px solid #334155", borderRadius: 12,
+    padding: 14, marginBottom: 14, maxWidth: 420,
+  },
+  calHead: { display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 10 },
+  calTitulo: { fontSize: 16, fontWeight: 700, color: "#f1f5f9" },
+  calNav: {
+    background: "#0f172a", border: "1px solid #334155", borderRadius: 6,
+    color: "#94a3b8", cursor: "pointer", padding: "4px 10px", fontSize: 12,
+  },
+  calGrid: { display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 4 },
+  calDiaSemana: { textAlign: "center", fontSize: 11, fontWeight: 700, color: "#64748b", padding: "2px 0" },
+  calDia: {
+    position: "relative", height: 44, background: "#0f172a", border: "1px solid #334155",
+    borderRadius: 8, color: "#f1f5f9", cursor: "pointer", fontSize: 14, fontWeight: 600,
+    display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 2,
+  },
+  calFinde: { color: "#94a3b8", background: "#0b1220" },
+  calPasado: { opacity: 0.3, cursor: "default" },
+  calHoy: { border: "1px solid #4ade80" },
+  calSel: { background: "#4361ee", border: "1px solid #818cf8", color: "#fff" },
+  calBadge: {
+    fontSize: 10, fontWeight: 700, color: "#fbbf24", background: "#422006",
+    borderRadius: 8, padding: "0 6px", lineHeight: "14px",
+  },
+  calBadgeSel: {
+    fontSize: 10, fontWeight: 700, color: "#1e1b4b", background: "#fbbf24",
+    borderRadius: 8, padding: "0 6px", lineHeight: "14px",
   },
   inputFecha: {
     background: "#1e293b", border: "1px solid #334155", borderRadius: 8,
