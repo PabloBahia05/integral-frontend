@@ -1,38 +1,52 @@
 import { useEffect, useMemo, useRef, useState, useCallback } from "react";
 import { useAuth } from "../context/AuthContext";
 
+// Tareas de operarios
+//  · Vista "Hoy" (tablero en vivo): cada operario con la tarea que tiene en la hora actual,
+//    según la grilla del día.
+//  · Vista "Planificar": se elige el día en un calendario y se ve una grilla con todos los
+//    operarios (filas) y las horas de 8 a 18 (columnas). Se carga una tarea arrastrando sobre
+//    las horas de la fila; clic sobre una tarea cargada la edita o la borra.
+// Backend: /tareas-grilla (empleados/tareas-operarios.controller.js), una fila por operario/día/hora.
+
 const API = "https://integral-backend-production.up.railway.app";
 
+const HORA_INI = 8;
+const HORA_FIN = 18; // última columna = 17 a 18 h
+const HORAS = Array.from({ length: HORA_FIN - HORA_INI }, (_, i) => HORA_INI + i);
+
 // Cada cuánto se vuelve a pedir al servidor (solo mientras la pestaña está visible)
-const POLL_TAREAS_MS = 5_000;
+const POLL_HOY_MS = 5_000;
 const POLL_PRESENCIA_MS = 20_000;
+const POLL_PLAN_MS = 20_000;
 
 const pad = (n) => String(n).padStart(2, "0");
-
-function hoy() {
-  const d = new Date();
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-}
 
 function fechaISO(d) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
-
-// Mañana en adelante (mínimo seleccionable para el programa)
-function manana() {
-  const d = new Date();
-  d.setDate(d.getDate() + 1);
-  return fechaISO(d);
+function hoy() {
+  return fechaISO(new Date());
 }
-
-// Próximo día hábil (lunes a viernes): el sábado o domingo propone el lunes
+function sumarDias(iso, n) {
+  const [y, m, d] = iso.split("-").map(Number);
+  return fechaISO(new Date(y, m - 1, d + n));
+}
+// Próximo día hábil (lunes a viernes): sábado o domingo proponen el lunes
 function proximoHabil() {
   const d = new Date();
   do { d.setDate(d.getDate() + 1); } while (d.getDay() === 0 || d.getDay() === 6);
   return fechaISO(d);
 }
+function mesDe(iso) {
+  const [y, m] = iso.split("-").map(Number);
+  return [y, m - 1];
+}
 
 const DIAS = ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"];
+const MESES = ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio",
+  "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"];
+
 function fmtFechaLarga(iso) {
   const [y, m, d] = iso.split("-").map(Number);
   const f = new Date(y, m - 1, d);
@@ -55,29 +69,53 @@ function asignarDirecciones(fichadas) {
     });
 }
 
-// "desde 08:15" (o con la fecha si no es de hoy). `iso` viene en UTC con "Z".
-function fmtDesde(iso) {
-  if (!iso) return "";
-  const d = new Date(iso);
-  if (isNaN(d.getTime())) return "";
-  const hora = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  if (d.toDateString() === new Date().toDateString()) return `desde ${hora}`;
-  return `desde ${pad(d.getDate())}/${pad(d.getMonth() + 1)} ${hora}`;
+// filas del backend → { empleado_id: { hora: { tarea, asignada_por } } }
+function aMapa(rows) {
+  const mapa = {};
+  (Array.isArray(rows) ? rows : []).forEach((r) => {
+    if (!mapa[r.empleado_id]) mapa[r.empleado_id] = {};
+    mapa[r.empleado_id][Number(r.hora)] = { tarea: r.tarea, asignada_por: r.asignada_por };
+  });
+  return mapa;
 }
 
-// ─── Calendario mensual del programa ─────────────────────────────────────────
-// Lunes primero. Días pasados y hoy deshabilitados (lo de hoy se carga en la vista Hoy).
-// Cada día con tareas programadas muestra la cantidad.
-const MESES = ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio",
-  "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"];
+// Une las horas consecutivas con la misma tarea → [{ desde, hasta, tarea, asignadaPor }]
+function bloquesDe(horas) {
+  if (!horas) return [];
+  const bloques = [];
+  Object.keys(horas).map(Number).sort((a, b) => a - b).forEach((h) => {
+    const t = horas[h];
+    const ult = bloques[bloques.length - 1];
+    if (ult && ult.hasta === h && ult.tarea === t.tarea) ult.hasta = h + 1;
+    else bloques.push({ desde: h, hasta: h + 1, tarea: t.tarea, asignadaPor: t.asignada_por });
+  });
+  return bloques;
+}
 
-function CalendarioPrograma({ seleccion, onElegir, mes, onMes, conteos }) {
-  const [y, m] = mes; // m: 0..11
-  const primero = new Date(y, m, 1);
-  const offset = (primero.getDay() + 6) % 7; // lunes = 0
+// Color estable por texto de tarea (la misma tarea siempre del mismo color)
+const PALETA = [
+  { bg: "#1e3a8a", border: "#3b82f6", text: "#dbeafe" },
+  { bg: "#14532d", border: "#22c55e", text: "#dcfce7" },
+  { bg: "#713f12", border: "#f59e0b", text: "#fef3c7" },
+  { bg: "#581c87", border: "#a855f7", text: "#f3e8ff" },
+  { bg: "#7f1d1d", border: "#ef4444", text: "#fee2e2" },
+  { bg: "#134e4a", border: "#14b8a6", text: "#ccfbf1" },
+  { bg: "#831843", border: "#ec4899", text: "#fce7f3" },
+  { bg: "#3f3f46", border: "#a1a1aa", text: "#f4f4f5" },
+];
+function colorTarea(texto) {
+  let h = 0;
+  for (const ch of String(texto).trim().toLowerCase()) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return PALETA[h % PALETA.length];
+}
+
+// ─── Calendario (ventana) ────────────────────────────────────────────────────
+// Lunes primero. Cada día muestra cuántos operarios tienen tareas cargadas.
+function Calendario({ seleccion, onElegir, onCerrar, mes, onMes, conteos }) {
+  const [y, m] = mes;
+  const offset = (new Date(y, m, 1).getDay() + 6) % 7; // lunes = 0
   const diasMes = new Date(y, m + 1, 0).getDate();
-  const minimo = manana();
-  const hoyStr = fechaISO(new Date());
+  const hoyStr = hoy();
 
   const celdas = [];
   for (let i = 0; i < offset; i++) celdas.push(null);
@@ -89,41 +127,48 @@ function CalendarioPrograma({ seleccion, onElegir, mes, onMes, conteos }) {
   };
 
   return (
-    <div style={s.cal}>
-      <div style={s.calHead}>
-        <button style={s.calNav} onClick={() => mover(-1)} title="Mes anterior">◀</button>
-        <div style={s.calTitulo}>{MESES[m]} {y}</div>
-        <button style={s.calNav} onClick={() => mover(1)} title="Mes siguiente">▶</button>
-      </div>
-      <div style={s.calGrid}>
-        {["L", "M", "M", "J", "V", "S", "D"].map((d, i) => (
-          <div key={i} style={s.calDiaSemana}>{d}</div>
-        ))}
-        {celdas.map((f, i) => {
-          if (!f) return <div key={`v${i}`} />;
-          const pasado = f < minimo;
-          const sel = f === seleccion;
-          const finde = i % 7 >= 5;
-          const cant = conteos[f] || 0;
-          return (
-            <button
-              key={f}
-              disabled={pasado}
-              onClick={() => onElegir(f)}
-              title={cant ? `${cant} tarea${cant > 1 ? "s" : ""} programada${cant > 1 ? "s" : ""}` : ""}
-              style={{
-                ...s.calDia,
-                ...(finde ? s.calFinde : null),
-                ...(pasado ? s.calPasado : null),
-                ...(f === hoyStr ? s.calHoy : null),
-                ...(sel ? s.calSel : null),
-              }}
-            >
-              <span>{Number(f.slice(8))}</span>
-              {cant > 0 && <span style={sel ? s.calBadgeSel : s.calBadge}>{cant}</span>}
-            </button>
-          );
-        })}
+    <div style={s.modalFondo} onPointerDown={(e) => { if (e.target === e.currentTarget) onCerrar(); }}>
+      <div style={s.cal}>
+        <div style={s.calHead}>
+          <button style={s.calNav} onClick={() => mover(-1)} title="Mes anterior">◀</button>
+          <div style={s.calTitulo}>{MESES[m]} {y}</div>
+          <button style={s.calNav} onClick={() => mover(1)} title="Mes siguiente">▶</button>
+        </div>
+        <div style={s.calGrid}>
+          {["L", "M", "M", "J", "V", "S", "D"].map((d, i) => (
+            <div key={i} style={s.calDiaSemana}>{d}</div>
+          ))}
+          {celdas.map((f, i) => {
+            if (!f) return <div key={`v${i}`} />;
+            const sel = f === seleccion;
+            const finde = i % 7 >= 5;
+            const pasado = f < hoyStr;
+            const cant = conteos[f] || 0;
+            return (
+              <button
+                key={f}
+                onClick={() => onElegir(f)}
+                title={cant ? `${cant} operario${cant > 1 ? "s" : ""} con tareas` : ""}
+                style={{
+                  ...s.calDia,
+                  ...(finde ? s.calFinde : null),
+                  ...(pasado ? s.calPasado : null),
+                  ...(f === hoyStr ? s.calHoy : null),
+                  ...(sel ? s.calSel : null),
+                }}
+              >
+                <span>{Number(f.slice(8))}</span>
+                {cant > 0 && <span style={sel ? s.calBadgeSel : s.calBadge}>{cant}</span>}
+              </button>
+            );
+          })}
+        </div>
+        <div style={s.calPie}>
+          <button style={s.btnOff} onClick={() => onElegir(hoyStr)}>Hoy</button>
+          <button style={s.btnOff} onClick={() => onElegir(proximoHabil())}>Próximo día hábil</button>
+          <div style={{ flex: 1 }} />
+          <button style={s.btnOff} onClick={onCerrar}>Cerrar</button>
+        </div>
       </div>
     </div>
   );
@@ -138,24 +183,22 @@ export default function TareasOperarios({ onBack, puedoEditar = false }) {
 
   const [empleados, setEmpleados] = useState([]);
   const [fichadasHoy, setFichadasHoy] = useState([]);
-  const [tareas, setTareas] = useState({}); // empleado_id → fila de tareas_operarios
+  const [grillaHoy, setGrillaHoy] = useState({});
+  const [grillaPlan, setGrillaPlan] = useState({});
   const [sugerencias, setSugerencias] = useState([]);
-  const [soloPresentes, setSoloPresentes] = useState(true);
-  const [editando, setEditando] = useState(false);
-  const [celda, setCelda] = useState(null); // { id, valor } mientras se edita una tarea
-  const [guardando, setGuardando] = useState(null);
+  const [vista, setVista] = useState("hoy"); // "hoy" | "plan"
+  const [fechaPlan, setFechaPlan] = useState(proximoHabil);
+  const [calAbierto, setCalAbierto] = useState(false);
+  const [mesCal, setMesCal] = useState(() => mesDe(proximoHabil()));
+  const [conteos, setConteos] = useState({}); // "YYYY-MM-DD" → operarios con tareas
+  const [soloPresentes, setSoloPresentes] = useState(false);
+  const [drag, setDrag] = useState(null); // { emp, a, b } mientras se arrastra sobre las horas
+  const [editor, setEditor] = useState(null); // { emp, nombre, desde, hasta, valor }
+  const [guardando, setGuardando] = useState(false);
   const [error, setError] = useState(null);
   const [ultimaAct, setUltimaAct] = useState(null);
   const [conectado, setConectado] = useState(true);
-  const [vista, setVista] = useState("hoy"); // "hoy" | "programa"
-  const [fechaProg, setFechaProg] = useState(proximoHabil);
-  const [programa, setPrograma] = useState({}); // empleado_id → fila de tareas_programadas
-  const [mesCal, setMesCal] = useState(() => {
-    const [y, m] = proximoHabil().split("-").map(Number);
-    return [y, m - 1];
-  });
-  const [conteos, setConteos] = useState({}); // "YYYY-MM-DD" → cantidad programada
-  const cancelRef = useRef(false);
+  const [ahora, setAhora] = useState(() => new Date());
 
   const pedir = useCallback(async (path) => {
     const res = await authRef.current(`${API}${path}`, { method: "GET" });
@@ -163,20 +206,35 @@ export default function TareasOperarios({ onBack, puedoEditar = false }) {
     return res.json();
   }, []);
 
-  const cargarTareas = useCallback(async () => {
+  const cargarGrillaHoy = useCallback(async () => {
     try {
-      const rows = await pedir("/tareas-operarios");
-      const mapa = {};
-      (Array.isArray(rows) ? rows : []).forEach((r) => {
-        const prev = mapa[r.empleado_id];
-        if (!prev || r.id > prev.id) mapa[r.empleado_id] = r;
-      });
-      setTareas(mapa);
+      const rows = await pedir(`/tareas-grilla?fecha=${hoy()}`);
+      setGrillaHoy(aMapa(rows));
       setUltimaAct(new Date());
       setConectado(true);
     } catch {
       setConectado(false);
     }
+  }, [pedir]);
+
+  const cargarGrillaPlan = useCallback(async (fecha) => {
+    try {
+      const rows = await pedir(`/tareas-grilla?fecha=${fecha}`);
+      setGrillaPlan(aMapa(rows));
+    } catch (e) {
+      setError(e.message);
+    }
+  }, [pedir]);
+
+  const cargarConteos = useCallback(async ([y, m]) => {
+    const desde = `${y}-${pad(m + 1)}-01`;
+    const hasta = `${y}-${pad(m + 1)}-${pad(new Date(y, m + 1, 0).getDate())}`;
+    try {
+      const rows = await pedir(`/tareas-grilla/dias?desde=${desde}&hasta=${hasta}`);
+      const mapa = {};
+      (Array.isArray(rows) ? rows : []).forEach((r) => { mapa[r.fecha] = r.cant; });
+      setConteos(mapa);
+    } catch {}
   }, [pedir]);
 
   const cargarPresencia = useCallback(async () => {
@@ -187,46 +245,9 @@ export default function TareasOperarios({ onBack, puedoEditar = false }) {
     } catch {}
   }, [pedir]);
 
-  const cargarPrograma = useCallback(async (fecha) => {
-    try {
-      const rows = await pedir(`/tareas-operarios/programa?fecha=${fecha}`);
-      const mapa = {};
-      (Array.isArray(rows) ? rows : []).forEach((r) => { mapa[r.empleado_id] = r; });
-      setPrograma(mapa);
-    } catch (e) {
-      setError(e.message);
-    }
-  }, [pedir]);
-
-  const cargarConteos = useCallback(async () => {
-    const [y, m] = mesCal;
-    const desde = `${y}-${pad(m + 1)}-01`;
-    const hasta = `${y}-${pad(m + 1)}-${pad(new Date(y, m + 1, 0).getDate())}`;
-    try {
-      const rows = await pedir(`/tareas-operarios/programa/dias?desde=${desde}&hasta=${hasta}`);
-      const mapa = {};
-      (Array.isArray(rows) ? rows : []).forEach((r) => { mapa[r.fecha] = r.cant; });
-      setConteos(mapa);
-    } catch {}
-  }, [pedir, mesCal]);
-
-  useEffect(() => {
-    if (vista === "programa") cargarConteos();
-  }, [vista, cargarConteos]);
-
-  // El programa se carga al entrar a esa vista o cambiar la fecha, y se refresca cada 20 s
-  // (por si otro supervisor lo está cargando al mismo tiempo)
-  useEffect(() => {
-    if (vista !== "programa") return;
-    setPrograma({});
-    cargarPrograma(fechaProg);
-    const iv = setInterval(() => { if (!document.hidden) cargarPrograma(fechaProg); }, POLL_PRESENCIA_MS);
-    return () => clearInterval(iv);
-  }, [vista, fechaProg, cargarPrograma]);
-
   const cargarSugerencias = useCallback(async () => {
     try {
-      const data = await pedir("/tareas-operarios/sugerencias");
+      const data = await pedir("/tareas-grilla/sugerencias");
       setSugerencias(Array.isArray(data) ? data : []);
     } catch {}
   }, [pedir]);
@@ -239,22 +260,24 @@ export default function TareasOperarios({ onBack, puedoEditar = false }) {
     cargarSugerencias();
   }, [pedir, cargarSugerencias]);
 
-  // Actualización periódica (se pausa si la pestaña está oculta)
+  // Tablero de hoy + presencia + reloj (se pausa si la pestaña está oculta)
   useEffect(() => {
-    cargarTareas();
+    cargarGrillaHoy();
     cargarPresencia();
-    const ivT = setInterval(() => { if (!document.hidden) cargarTareas(); }, POLL_TAREAS_MS);
+    const ivH = setInterval(() => { if (!document.hidden) cargarGrillaHoy(); }, POLL_HOY_MS);
     const ivP = setInterval(() => { if (!document.hidden) cargarPresencia(); }, POLL_PRESENCIA_MS);
+    const ivR = setInterval(() => setAhora(new Date()), 30_000);
     const alVolver = () => {
-      if (!document.hidden) { cargarTareas(); cargarPresencia(); }
+      if (!document.hidden) { cargarGrillaHoy(); cargarPresencia(); setAhora(new Date()); }
     };
     document.addEventListener("visibilitychange", alVolver);
     return () => {
-      clearInterval(ivT);
+      clearInterval(ivH);
       clearInterval(ivP);
+      clearInterval(ivR);
       document.removeEventListener("visibilitychange", alVolver);
     };
-  }, [cargarTareas, cargarPresencia]);
+  }, [cargarGrillaHoy, cargarPresencia]);
 
   // Una fichada nueva actualiza la presencia al instante (mismo WebSocket que Anviz.jsx)
   useEffect(() => {
@@ -274,6 +297,20 @@ export default function TareasOperarios({ onBack, puedoEditar = false }) {
     };
   }, [cargarPresencia]);
 
+  // Grilla del día elegido (se refresca por si otro supervisor la está cargando)
+  useEffect(() => {
+    if (vista !== "plan") return;
+    setGrillaPlan({});
+    cargarGrillaPlan(fechaPlan);
+    const iv = setInterval(() => { if (!document.hidden) cargarGrillaPlan(fechaPlan); }, POLL_PLAN_MS);
+    return () => clearInterval(iv);
+  }, [vista, fechaPlan, cargarGrillaPlan]);
+
+  // Marcas del calendario
+  useEffect(() => {
+    if (calAbierto) cargarConteos(mesCal);
+  }, [calAbierto, mesCal, cargarConteos]);
+
   // Presentes = su última fichada de hoy es una entrada
   const presentes = useMemo(() => {
     const ultima = {};
@@ -283,238 +320,429 @@ export default function TareasOperarios({ onBack, puedoEditar = false }) {
     return set;
   }, [fichadasHoy]);
 
-  const esPrograma = vista === "programa";
-  // Para programar o editar no importa quién está fichado: se listan todos los operarios
-  const filtrarPresentes = soloPresentes && !esPrograma && !editando;
+  const operarios = useMemo(() => (
+    empleados
+      .map((u) => ({
+        id: u.id,
+        nombre: `${u.apellido ?? ""} ${u.nombre ?? ""}`.trim() || `Empleado ${u.id}`,
+        dentro: presentes.has(String(u.id)),
+      }))
+      .sort((a, b) => a.nombre.localeCompare(b.nombre))
+  ), [empleados, presentes]);
 
-  const filas = useMemo(() => {
-    return empleados
-      .map((u) => {
-        const t = tareas[u.id] || null;
-        const pr = programa[u.id] || null;
+  const hoyStr = hoy();
+  const hNow = ahora.getHours();
+  const esPlan = vista === "plan";
+  const planEsHoy = fechaPlan === hoyStr;
+  const editable = esPlan && puedoEditar && fechaPlan >= hoyStr;
+
+  // ── Vista Hoy: tarea de la hora actual ──
+  const filasHoy = useMemo(() => (
+    operarios
+      .map((o) => {
+        const bloques = bloquesDe(grillaHoy[o.id]);
         return {
-          id: u.id,
-          nombre: `${u.apellido ?? ""} ${u.nombre ?? ""}`.trim() || `Empleado ${u.id}`,
-          dentro: presentes.has(String(u.id)),
-          tarea: esPrograma ? (pr?.tarea ?? "") : (t?.tarea ?? ""),
-          desde: esPrograma ? null : (t?.desde ?? null),
-          asignadaPor: esPrograma ? (pr?.asignada_por ?? null) : (t?.asignada_por ?? null),
-          tareaActual: t?.tarea ?? "",
+          ...o,
+          actual: bloques.find((b) => hNow >= b.desde && hNow < b.hasta) || null,
+          siguiente: bloques.find((b) => b.desde > hNow) || null,
         };
       })
-      .filter((f) => !filtrarPresentes || f.dentro)
-      .sort((a, b) => {
-        if (!esPrograma && a.dentro !== b.dentro) return a.dentro ? -1 : 1;
-        return a.nombre.localeCompare(b.nombre);
-      });
-  }, [empleados, tareas, programa, presentes, filtrarPresentes, esPrograma]);
+      .filter((f) => !soloPresentes || f.dentro)
+      .sort((a, b) => (a.dentro !== b.dentro ? (a.dentro ? -1 : 1) : a.nombre.localeCompare(b.nombre)))
+  ), [operarios, grillaHoy, hNow, soloPresentes]);
 
-  const totalPresentes = empleados.filter((u) => presentes.has(String(u.id))).length;
-  const conTarea = filas.filter((f) => f.tarea).length;
+  const totalPresentes = operarios.filter((o) => o.dentro).length;
+  const conTareaAhora = filasHoy.filter((f) => f.actual).length;
 
-  async function guardarTarea(id, texto) {
+  // ── Vista Planificar ──
+  const filasPlan = useMemo(() => (
+    operarios.map((o) => ({ ...o, bloques: bloquesDe(grillaPlan[o.id]) }))
+  ), [operarios, grillaPlan]);
+
+  function elegirDia(f) {
+    setFechaPlan(f);
+    setMesCal(mesDe(f));
+    setVista("plan");
+    setCalAbierto(false);
+    setEditor(null);
+  }
+
+  function abrirEditor(emp, desde, hasta, esClic) {
+    const horas = grillaPlan[emp] || {};
+    if (esClic) {
+      const b = bloquesDe(horas).find((x) => desde >= x.desde && desde < x.hasta);
+      if (b) { desde = Math.max(b.desde, HORA_INI); hasta = Math.min(b.hasta, HORA_FIN); }
+    }
+    const tareasRango = new Set();
+    let vacias = 0;
+    for (let h = desde; h < hasta; h++) {
+      if (horas[h]) tareasRango.add(horas[h].tarea);
+      else vacias++;
+    }
+    const valor = tareasRango.size === 1 && vacias === 0 ? [...tareasRango][0] : "";
+    const nombre = operarios.find((o) => o.id === emp)?.nombre ?? "";
+    setEditor({ emp, nombre, desde, hasta, valor });
+  }
+
+  // Arrastre: sigue al puntero por la fila (mouse o dedo) y al soltar abre el editor.
+  // Los listeners se agregan en el mismo pointerdown (no en un efecto) para no perder un
+  // pointerup rápido; el estado vivo del arrastre va en un ref.
+  const dragRef = useRef(null);
+  const abrirEditorRef = useRef(abrirEditor);
+  abrirEditorRef.current = abrirEditor;
+
+  function onCeldaDown(e, emp, h) {
+    if (!editable || e.button > 0) return;
+    e.preventDefault();
+    dragRef.current = { emp, a: h, b: h };
+    setDrag(dragRef.current);
+
+    const mover = (ev) => {
+      const d = dragRef.current;
+      if (!d) return;
+      const el = document.elementFromPoint(ev.clientX, ev.clientY);
+      const c = el && el.closest ? el.closest("[data-celda]") : null;
+      if (!c || Number(c.dataset.emp) !== d.emp) return;
+      const nh = Number(c.dataset.h);
+      if (nh !== d.b) {
+        dragRef.current = { ...d, b: nh };
+        setDrag(dragRef.current);
+      }
+    };
+    const soltar = () => {
+      window.removeEventListener("pointermove", mover);
+      window.removeEventListener("pointerup", soltar);
+      window.removeEventListener("pointercancel", soltar);
+      const d = dragRef.current;
+      dragRef.current = null;
+      setDrag(null);
+      if (d) abrirEditorRef.current(d.emp, Math.min(d.a, d.b), Math.max(d.a, d.b) + 1, d.a === d.b);
+    };
+    window.addEventListener("pointermove", mover);
+    window.addEventListener("pointerup", soltar);
+    window.addEventListener("pointercancel", soltar);
+  }
+
+  async function guardar(texto) {
+    if (!editor) return;
     const tarea = String(texto ?? "").trim();
-    const actual = (esPrograma ? programa[id]?.tarea : tareas[id]?.tarea) ?? "";
-    setCelda(null);
-    if (tarea === actual) return;
-    setGuardando(id);
+    setGuardando(true);
     setError(null);
     try {
-      const url = esPrograma
-        ? `${API}/tareas-operarios/programa/${id}`
-        : `${API}/tareas-operarios/${id}`;
-      const res = await authRef.current(url, {
+      const res = await authRef.current(`${API}/tareas-grilla`, {
         method: "PUT",
-        body: JSON.stringify(esPrograma ? { fecha: fechaProg, tarea } : { tarea }),
+        body: JSON.stringify({
+          empleado_id: editor.emp,
+          fecha: fechaPlan,
+          desde: editor.desde,
+          hasta: editor.hasta,
+          tarea,
+        }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "No se pudo guardar la tarea");
-      if (esPrograma) { await cargarPrograma(fechaProg); cargarConteos(); }
-      else await cargarTareas();
+      setEditor(null);
+      await cargarGrillaPlan(fechaPlan);
+      if (planEsHoy) cargarGrillaHoy();
       cargarSugerencias();
     } catch (e) {
       setError(e.message);
     } finally {
-      setGuardando(null);
+      setGuardando(false);
     }
   }
 
-  function abrirCelda(f) {
-    if (!editando || !puedoEditar) return;
-    cancelRef.current = false;
-    setCelda({ id: f.id, valor: f.tarea });
-  }
+  const editorHayAlgo = editor
+    ? HORAS.some((h) => h >= editor.desde && h < editor.hasta && grillaPlan[editor.emp]?.[h])
+    : false;
 
   return (
     <div style={s.page}>
       <div style={s.header}>
         <div style={s.headerLeft}>
-          <button style={s.btnVolver} onClick={onBack}>← Volver</button>
+          <button style={s.btnVolver} onClick={esPlan ? () => { setVista("hoy"); setEditor(null); } : onBack}>
+            ← {esPlan ? "Tablero" : "Volver"}
+          </button>
           <div>
-            <h2 style={s.titulo}>👷 Tareas de operarios</h2>
+            <h2 style={s.titulo}>👷 {esPlan ? "Planificación de tareas" : "Tareas de operarios"}</h2>
             <div style={s.subtitulo}>
               <span style={{ color: conectado ? "#4ade80" : "#f87171" }}>●</span>{" "}
               {conectado ? "En vivo" : "Sin conexión con el servidor"}
-              {ultimaAct && conectado
+              {!esPlan && ultimaAct && conectado
                 ? ` · actualizado ${pad(ultimaAct.getHours())}:${pad(ultimaAct.getMinutes())}:${pad(ultimaAct.getSeconds())}`
                 : ""}
-              {" · "}{totalPresentes} presentes · {conTarea} con tarea
+              {!esPlan && ` · ${totalPresentes} presentes · ${conTareaAhora} con tarea ahora`}
             </div>
           </div>
         </div>
+
         <div style={s.headerRight}>
-          <div style={s.segmento}>
-            <button
-              style={!esPrograma ? s.segOn : s.segOff}
-              onClick={() => { setVista("hoy"); setCelda(null); }}
-            >
-              Hoy
-            </button>
-            <button
-              style={esPrograma ? s.segOn : s.segOff}
-              onClick={() => { setVista("programa"); setCelda(null); }}
-              title="Cargar las tareas de un día siguiente, estén o no presentes los operarios"
-            >
-              📅 Programa
-            </button>
-          </div>
-          {esPrograma ? null : (
-            <button
-              style={soloPresentes && !editando ? s.btnOn : s.btnOff}
-              onClick={() => setSoloPresentes((v) => !v)}
-              disabled={editando}
-              title={editando
-                ? "Mientras editás se muestran todos los operarios"
-                : "Alterna entre mostrar solo a quienes están fichados adentro o a todos"}
-            >
-              {editando ? "Mostrando todos" : soloPresentes ? "Solo presentes" : "Mostrando todos"}
-            </button>
-          )}
-          {puedoEditar && (
-            <button
-              style={editando ? s.btnEditOn : s.btnOff}
-              onClick={() => { setEditando((v) => !v); setCelda(null); }}
-            >
-              {editando ? "✓ Terminar edición" : "✏️ Editar tareas"}
-            </button>
+          {esPlan ? (
+            <>
+              <button style={s.btnOff} onClick={() => elegirDia(sumarDias(fechaPlan, -1))} title="Día anterior">◀</button>
+              <button style={s.btnFecha} onClick={() => { setMesCal(mesDe(fechaPlan)); setCalAbierto(true); }}>
+                📅 {fmtFechaLarga(fechaPlan)}{planEsHoy ? " (hoy)" : ""}
+              </button>
+              <button style={s.btnOff} onClick={() => elegirDia(sumarDias(fechaPlan, 1))} title="Día siguiente">▶</button>
+            </>
+          ) : (
+            <>
+              <button
+                style={soloPresentes ? s.btnOn : s.btnOff}
+                onClick={() => setSoloPresentes((v) => !v)}
+                title="Alterna entre mostrar a todos o solo a quienes están fichados adentro"
+              >
+                {soloPresentes ? "Solo presentes" : "Mostrando todos"}
+              </button>
+              <button style={s.btnFecha} onClick={() => { setMesCal(mesDe(fechaPlan)); setCalAbierto(true); }}>
+                📅 Planificar
+              </button>
+            </>
           )}
         </div>
       </div>
 
-      {error && <div style={s.error}>⚠️ {error}</div>}
-
-      {esPrograma && (
-        <CalendarioPrograma
-          seleccion={fechaProg}
-          onElegir={(f) => { setFechaProg(f); setCelda(null); }}
-          mes={mesCal}
-          onMes={setMesCal}
-          conteos={conteos}
-        />
-      )}
-
-      {esPrograma && (
-        <div style={s.aviso}>
-          📅 Programa del <b>{fmtFechaLarga(fechaProg)}</b>: estas tareas pasan solas a la vista Hoy
-          cuando empieza ese día.
-          {puedoEditar && !editando ? " Tocá “✏️ Editar tareas” para cargarlas." : ""}
-        </div>
-      )}
+      {error && <div style={s.error} onClick={() => setError(null)}>⚠️ {error}</div>}
 
       <datalist id="tareas-sugeridas">
         {sugerencias.map((t) => <option key={t} value={t} />)}
       </datalist>
 
-      <div style={s.tabla}>
-        <div style={s.thead}>
-          <div>OPERARIO</div>
-          <div>{esPrograma ? `TAREA PROGRAMADA · ${fmtFechaLarga(fechaProg).toUpperCase()}` : "TAREA"}</div>
-        </div>
-
-        {filas.length === 0 && (
-          <div style={s.vacio}>
-            {empleados.length === 0
-              ? "Cargando operarios..."
-              : filtrarPresentes
-                ? "No hay operarios fichados adentro en este momento. Tocá “Solo presentes” para ver a todos."
-                : "No hay operarios para mostrar."}
+      {/* ───────────── Vista Hoy ───────────── */}
+      {!esPlan && (
+        <div style={s.tabla}>
+          <div style={s.thead}>
+            <div>OPERARIO</div>
+            <div>TAREA AHORA · {pad(hNow)}:00 h</div>
           </div>
-        )}
 
-        {filas.map((f) => {
-          const editandoEsta = celda && celda.id === f.id;
-          return (
-            <div key={f.id} style={{ ...s.fila, opacity: f.dentro || esPrograma ? 1 : 0.55 }}>
+          {filasHoy.length === 0 && (
+            <div style={s.vacio}>
+              {empleados.length === 0
+                ? "Cargando operarios..."
+                : soloPresentes
+                  ? "No hay operarios fichados adentro en este momento."
+                  : "No hay operarios para mostrar."}
+            </div>
+          )}
+
+          {filasHoy.map((f) => (
+            <div key={f.id} style={{ ...s.fila, opacity: f.dentro ? 1 : 0.55 }}>
               <div style={s.celdaNombre}>
                 <span style={{ color: f.dentro ? "#4ade80" : "#64748b", marginRight: 10 }}>●</span>
                 {f.nombre}
               </div>
-              <div
-                style={{ ...s.celdaTarea, cursor: editando && puedoEditar ? "pointer" : "default" }}
-                onClick={() => !editandoEsta && abrirCelda(f)}
-              >
-                {editandoEsta ? (
-                  <input
-                    autoFocus
-                    list="tareas-sugeridas"
-                    style={s.input}
-                    value={celda.valor}
-                    placeholder="Escribí la tarea y Enter"
-                    maxLength={255}
-                    onChange={(e) => setCelda({ id: f.id, valor: e.target.value })}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") { cancelRef.current = true; guardarTarea(f.id, celda.valor); }
-                      if (e.key === "Escape") { cancelRef.current = true; setCelda(null); }
-                    }}
-                    onBlur={() => {
-                      if (cancelRef.current) { cancelRef.current = false; return; }
-                      guardarTarea(f.id, celda.valor);
-                    }}
-                  />
-                ) : (
-                  <>
-                    <div style={{ minWidth: 0 }}>
-                      <div style={f.tarea ? s.tareaTexto : s.sinTarea}>
-                        {guardando === f.id ? "Guardando..." : f.tarea || (editando && puedoEditar ? "Tocá para asignar" : "— sin tarea —")}
-                      </div>
-                      {esPrograma ? (
-                        (f.tarea && f.asignadaPor) || f.tareaActual ? (
-                          <div style={s.tareaMeta}>
-                            {f.tarea && f.asignadaPor ? `programó ${f.asignadaPor}` : ""}
-                            {f.tarea && f.asignadaPor && f.tareaActual ? " · " : ""}
-                            {f.tareaActual ? `hoy: ${f.tareaActual}` : ""}
-                          </div>
-                        ) : null
-                      ) : (
-                        f.tarea && (
-                          <div style={s.tareaMeta}>
-                            {fmtDesde(f.desde)}
-                            {f.asignadaPor ? ` · asignó ${f.asignadaPor}` : ""}
-                          </div>
-                        )
-                      )}
-                    </div>
-                    {editando && puedoEditar && f.tarea && (
-                      <button
-                        style={s.btnQuitar}
-                        title="Quitar la tarea"
-                        onClick={(e) => { e.stopPropagation(); guardarTarea(f.id, ""); }}
-                      >
-                        ✕
-                      </button>
-                    )}
-                  </>
+              <div style={{ minWidth: 0 }}>
+                <div style={f.actual ? s.tareaTexto : s.sinTarea}>
+                  {f.actual ? f.actual.tarea : "— sin tarea —"}
+                </div>
+                {(f.actual || f.siguiente) && (
+                  <div style={s.tareaMeta}>
+                    {f.actual ? `${f.actual.desde} a ${f.actual.hasta} h` : ""}
+                    {f.actual && f.actual.asignadaPor ? ` · asignó ${f.actual.asignadaPor}` : ""}
+                    {f.actual && f.siguiente ? " · " : ""}
+                    {f.siguiente ? `después: ${f.siguiente.tarea} (${f.siguiente.desde} h)` : ""}
+                  </div>
                 )}
               </div>
             </div>
-          );
-        })}
-      </div>
+          ))}
+
+          {puedoEditar && (
+            <div style={s.pieTabla}>
+              <button style={s.btnOff} onClick={() => elegirDia(hoyStr)}>✏️ Editar la grilla de hoy</button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ───────────── Vista Planificar ───────────── */}
+      {esPlan && (
+        <>
+          <div style={s.aviso}>
+            {fechaPlan < hoyStr
+              ? "Día pasado: solo lectura."
+              : editable
+                ? "Arrastrá sobre las horas de un operario para cargarle una tarea. Clic sobre una tarea para cambiarla o borrarla."
+                : "Solo lectura (no tenés permiso para editar tareas)."}
+          </div>
+
+          <div style={s.grillaWrap}>
+            <div style={s.grilla}>
+              <div style={s.gFila}>
+                <div style={s.gHeadNombre}>OPERARIO</div>
+                <div style={s.gTimeline}>
+                  {HORAS.map((h) => (
+                    <div
+                      key={h}
+                      style={{
+                        ...s.gHeadHora,
+                        gridColumn: h - HORA_INI + 1,
+                        ...(planEsHoy && h === hNow ? { color: "#4ade80" } : null),
+                      }}
+                    >
+                      {h}:00
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {filasPlan.length === 0 && (
+                <div style={s.vacio}>{empleados.length === 0 ? "Cargando operarios..." : "No hay operarios."}</div>
+              )}
+
+              {filasPlan.map((f) => {
+                const enDrag = drag && drag.emp === f.id;
+                const dMin = enDrag ? Math.min(drag.a, drag.b) : 0;
+                const dMax = enDrag ? Math.max(drag.a, drag.b) : 0;
+                return (
+                  <div key={f.id} style={s.gFila}>
+                    <div style={s.gNombre}>
+                      {planEsHoy && (
+                        <span style={{ color: f.dentro ? "#4ade80" : "#64748b", marginRight: 8 }}>●</span>
+                      )}
+                      {f.nombre}
+                    </div>
+                    <div style={s.gTimeline}>
+                      {HORAS.map((h) => (
+                        <div
+                          key={h}
+                          data-celda="1"
+                          data-emp={f.id}
+                          data-h={h}
+                          onPointerDown={(e) => onCeldaDown(e, f.id, h)}
+                          style={{
+                            ...s.gCelda,
+                            gridColumn: h - HORA_INI + 1,
+                            cursor: editable ? "pointer" : "default",
+                            ...(planEsHoy && h === hNow ? s.gCeldaAhora : null),
+                          }}
+                        />
+                      ))}
+
+                      {f.bloques.map((b) => {
+                        const d = Math.max(b.desde, HORA_INI);
+                        const ha = Math.min(b.hasta, HORA_FIN);
+                        if (ha <= d) return null;
+                        const c = colorTarea(b.tarea);
+                        return (
+                          <div
+                            key={b.desde}
+                            title={`${b.tarea} · ${b.desde} a ${b.hasta} h${b.asignadaPor ? ` · ${b.asignadaPor}` : ""}`}
+                            style={{
+                              ...s.gBloque,
+                              gridColumn: `${d - HORA_INI + 1} / ${ha - HORA_INI + 1}`,
+                              background: c.bg,
+                              borderColor: c.border,
+                              color: c.text,
+                            }}
+                          >
+                            {b.tarea}
+                          </div>
+                        );
+                      })}
+
+                      {enDrag && (
+                        <div
+                          style={{
+                            ...s.gSeleccion,
+                            gridColumn: `${dMin - HORA_INI + 1} / ${dMax - HORA_INI + 2}`,
+                          }}
+                        >
+                          {dMin} a {dMax + 1} h
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* ───────────── Editor de una tarea ───────────── */}
+      {editor && (
+        <div style={s.modalFondo} onPointerDown={(e) => { if (e.target === e.currentTarget) setEditor(null); }}>
+          <div style={s.modal}>
+            <div style={s.modalTitulo}>{editor.nombre}</div>
+            <div style={s.modalSub}>{fmtFechaLarga(fechaPlan)}</div>
+            <div style={s.modalHoras}>
+              De
+              <select
+                style={s.select}
+                value={editor.desde}
+                onChange={(e) => {
+                  const d = Number(e.target.value);
+                  setEditor({ ...editor, desde: d, hasta: Math.max(editor.hasta, d + 1) });
+                }}
+              >
+                {HORAS.map((h) => <option key={h} value={h}>{h}:00</option>)}
+              </select>
+              a
+              <select
+                style={s.select}
+                value={editor.hasta}
+                onChange={(e) => {
+                  const ha = Number(e.target.value);
+                  setEditor({ ...editor, hasta: ha, desde: Math.min(editor.desde, ha - 1) });
+                }}
+              >
+                {HORAS.map((h) => <option key={h + 1} value={h + 1}>{h + 1}:00</option>)}
+              </select>
+              h
+            </div>
+            <input
+              autoFocus
+              list="tareas-sugeridas"
+              style={s.input}
+              value={editor.valor}
+              placeholder="Tarea"
+              maxLength={255}
+              onChange={(e) => setEditor({ ...editor, valor: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && editor.valor.trim()) guardar(editor.valor);
+                if (e.key === "Escape") setEditor(null);
+              }}
+            />
+            <div style={s.modalBotones}>
+              {editorHayAlgo && (
+                <button style={s.btnBorrar} disabled={guardando} onClick={() => guardar("")}>
+                  🗑 Borrar estas horas
+                </button>
+              )}
+              <div style={{ flex: 1 }} />
+              <button style={s.btnOff} onClick={() => setEditor(null)}>Cancelar</button>
+              <button
+                style={{ ...s.btnGuardar, opacity: !editor.valor.trim() || guardando ? 0.5 : 1 }}
+                disabled={!editor.valor.trim() || guardando}
+                onClick={() => guardar(editor.valor)}
+              >
+                {guardando ? "Guardando..." : "Guardar"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {calAbierto && (
+        <Calendario
+          seleccion={fechaPlan}
+          onElegir={elegirDia}
+          onCerrar={() => setCalAbierto(false)}
+          mes={mesCal}
+          onMes={setMesCal}
+          conteos={conteos}
+        />
+      )}
     </div>
   );
 }
 
 // ─── Estilos (mismo look oscuro que Anviz.jsx) ───────────────────────────────
+const COL_NOMBRE = "minmax(170px, 220px)";
+const COL_HORA = "minmax(68px, 1fr)";
+
 const s = {
   page: {
     minHeight: "100vh", background: "#0f172a", padding: 16,
@@ -525,7 +753,7 @@ const s = {
     marginBottom: 20, flexWrap: "wrap", gap: 12,
   },
   headerLeft: { display: "flex", alignItems: "center", gap: 14, flexWrap: "wrap" },
-  headerRight: { display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" },
+  headerRight: { display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" },
   titulo: { margin: 0, fontSize: 21, fontWeight: 700, color: "#f1f5f9" },
   subtitulo: { fontSize: 12, color: "#64748b", marginTop: 2 },
   btnVolver: {
@@ -540,65 +768,29 @@ const s = {
     background: "#052e16", border: "1px solid #16a34a66", borderRadius: 8,
     padding: "8px 14px", cursor: "pointer", color: "#4ade80", fontSize: 13, fontWeight: 600,
   },
-  btnEditOn: {
+  btnFecha: {
     background: "#1e1b4b", border: "1px solid #4361ee", borderRadius: 8,
-    padding: "8px 14px", cursor: "pointer", color: "#818cf8", fontSize: 13, fontWeight: 600,
+    padding: "8px 16px", cursor: "pointer", color: "#c7d2fe", fontSize: 14, fontWeight: 700,
   },
-  segmento: {
-    display: "flex", border: "1px solid #334155", borderRadius: 8, overflow: "hidden",
+  btnGuardar: {
+    background: "#4361ee", border: "1px solid #818cf8", borderRadius: 8,
+    padding: "8px 18px", cursor: "pointer", color: "#fff", fontSize: 13, fontWeight: 700,
   },
-  segOn: {
-    background: "#1e1b4b", border: "none", padding: "8px 14px", cursor: "pointer",
-    color: "#818cf8", fontSize: 13, fontWeight: 700,
+  btnBorrar: {
+    background: "#450a0a", border: "1px solid #f8717166", borderRadius: 8,
+    padding: "8px 14px", cursor: "pointer", color: "#fca5a5", fontSize: 13, fontWeight: 600,
   },
-  segOff: {
-    background: "#1e293b", border: "none", padding: "8px 14px", cursor: "pointer",
-    color: "#94a3b8", fontSize: 13, fontWeight: 600,
-  },
-  cal: {
-    background: "#1e293b", border: "1px solid #334155", borderRadius: 12,
-    padding: 14, marginBottom: 14, maxWidth: 420,
-  },
-  calHead: { display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 10 },
-  calTitulo: { fontSize: 16, fontWeight: 700, color: "#f1f5f9" },
-  calNav: {
-    background: "#0f172a", border: "1px solid #334155", borderRadius: 6,
-    color: "#94a3b8", cursor: "pointer", padding: "4px 10px", fontSize: 12,
-  },
-  calGrid: { display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 4 },
-  calDiaSemana: { textAlign: "center", fontSize: 11, fontWeight: 700, color: "#64748b", padding: "2px 0" },
-  calDia: {
-    position: "relative", height: 44, background: "#0f172a", border: "1px solid #334155",
-    borderRadius: 8, color: "#f1f5f9", cursor: "pointer", fontSize: 14, fontWeight: 600,
-    display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 2,
-  },
-  calFinde: { color: "#94a3b8", background: "#0b1220" },
-  calPasado: { opacity: 0.3, cursor: "default" },
-  calHoy: { border: "1px solid #4ade80" },
-  calSel: { background: "#4361ee", border: "1px solid #818cf8", color: "#fff" },
-  calBadge: {
-    fontSize: 10, fontWeight: 700, color: "#fbbf24", background: "#422006",
-    borderRadius: 8, padding: "0 6px", lineHeight: "14px",
-  },
-  calBadgeSel: {
-    fontSize: 10, fontWeight: 700, color: "#1e1b4b", background: "#fbbf24",
-    borderRadius: 8, padding: "0 6px", lineHeight: "14px",
-  },
-  inputFecha: {
-    background: "#1e293b", border: "1px solid #334155", borderRadius: 8,
-    padding: "7px 10px", color: "#f1f5f9", fontSize: 13, colorScheme: "dark",
+  error: {
+    background: "#450a0a80", border: "1px solid #f8717144", borderRadius: 8,
+    padding: "10px 14px", fontSize: 13, color: "#fca5a5", marginBottom: 14, cursor: "pointer",
   },
   aviso: {
     background: "#1e1b4b80", border: "1px solid #4361ee55", borderRadius: 8,
     padding: "10px 14px", fontSize: 13, color: "#c7d2fe", marginBottom: 14,
   },
-  error: {
-    background: "#450a0a80", border: "1px solid #f8717144", borderRadius: 8,
-    padding: "10px 14px", fontSize: 13, color: "#fca5a5", marginBottom: 14,
-  },
-  tabla: {
-    background: "#1e293b", border: "1px solid #334155", borderRadius: 12, overflow: "hidden",
-  },
+
+  // Vista Hoy
+  tabla: { background: "#1e293b", border: "1px solid #334155", borderRadius: 12, overflow: "hidden" },
   thead: {
     display: "grid", gridTemplateColumns: "minmax(220px, 32%) 1fr",
     padding: "12px 20px", background: "#0b1220", color: "#64748b",
@@ -609,19 +801,105 @@ const s = {
     padding: "14px 20px", borderTop: "1px solid #334155", alignItems: "center",
   },
   celdaNombre: { fontSize: 20, fontWeight: 600, color: "#f1f5f9" },
-  celdaTarea: {
-    display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, minHeight: 40,
-  },
   tareaTexto: { fontSize: 22, fontWeight: 700, color: "#fbbf24" },
   sinTarea: { fontSize: 16, color: "#475569", fontStyle: "italic" },
   tareaMeta: { fontSize: 12, color: "#64748b", marginTop: 2 },
+  pieTabla: { padding: "12px 20px", borderTop: "1px solid #334155", display: "flex", justifyContent: "flex-end" },
+  vacio: { padding: "28px 20px", color: "#64748b", fontSize: 15, textAlign: "center" },
+
+  // Grilla de planificación
+  grillaWrap: {
+    background: "#1e293b", border: "1px solid #334155", borderRadius: 12, overflowX: "auto",
+  },
+  grilla: { minWidth: 220 + HORAS.length * 68 },
+  gFila: {
+    display: "grid", gridTemplateColumns: `${COL_NOMBRE} 1fr`,
+    borderTop: "1px solid #334155", alignItems: "stretch",
+  },
+  gHeadNombre: {
+    padding: "10px 14px", background: "#0b1220", color: "#64748b",
+    fontSize: 12, fontWeight: 700, letterSpacing: 1.5,
+  },
+  gHeadHora: {
+    gridRow: 1, padding: "10px 0", background: "#0b1220", color: "#64748b",
+    fontSize: 12, fontWeight: 700, textAlign: "center", borderLeft: "1px solid #334155",
+  },
+  gNombre: {
+    padding: "0 14px", fontSize: 15, fontWeight: 600, color: "#f1f5f9",
+    display: "flex", alignItems: "center", minHeight: 46,
+    position: "sticky", left: 0, background: "#1e293b", zIndex: 3,
+  },
+  gTimeline: {
+    display: "grid", gridTemplateColumns: `repeat(${HORAS.length}, ${COL_HORA})`,
+    gridTemplateRows: "46px",
+  },
+  gCelda: {
+    gridRow: 1, borderLeft: "1px solid #334155", touchAction: "none", userSelect: "none",
+  },
+  gCeldaAhora: { background: "#052e1680" },
+  gBloque: {
+    gridRow: 1, zIndex: 1, pointerEvents: "none", margin: "5px 3px",
+    border: "1px solid", borderRadius: 6, padding: "0 8px",
+    display: "flex", alignItems: "center", overflow: "hidden",
+    whiteSpace: "nowrap", textOverflow: "ellipsis", fontSize: 13, fontWeight: 700,
+  },
+  gSeleccion: {
+    gridRow: 1, zIndex: 2, pointerEvents: "none", margin: "3px 1px",
+    background: "#4361ee55", border: "2px dashed #818cf8", borderRadius: 6,
+    display: "flex", alignItems: "center", justifyContent: "center",
+    fontSize: 12, fontWeight: 700, color: "#e0e7ff",
+  },
+
+  // Ventanas (editor y calendario)
+  modalFondo: {
+    position: "fixed", inset: 0, background: "#020617b3", zIndex: 50,
+    display: "flex", alignItems: "center", justifyContent: "center", padding: 16,
+  },
+  modal: {
+    background: "#1e293b", border: "1px solid #334155", borderRadius: 12,
+    padding: 18, width: "100%", maxWidth: 440, display: "flex", flexDirection: "column", gap: 12,
+  },
+  modalTitulo: { fontSize: 18, fontWeight: 700, color: "#f1f5f9" },
+  modalSub: { fontSize: 13, color: "#94a3b8", marginTop: -8 },
+  modalHoras: { display: "flex", alignItems: "center", gap: 8, fontSize: 14, color: "#cbd5e1" },
+  modalBotones: { display: "flex", alignItems: "center", gap: 8 },
+  select: {
+    background: "#0f172a", border: "1px solid #334155", borderRadius: 6,
+    color: "#f1f5f9", padding: "6px 8px", fontSize: 14, colorScheme: "dark",
+  },
   input: {
     width: "100%", background: "#0f172a", border: "1px solid #4361ee", borderRadius: 8,
     padding: "9px 12px", color: "#f1f5f9", fontSize: 18, outline: "none", boxSizing: "border-box",
   },
-  btnQuitar: {
-    background: "transparent", border: "1px solid #334155", borderRadius: 6,
-    color: "#94a3b8", cursor: "pointer", padding: "4px 9px", fontSize: 13, flexShrink: 0,
+
+  cal: {
+    background: "#1e293b", border: "1px solid #334155", borderRadius: 12,
+    padding: 16, width: "100%", maxWidth: 420,
   },
-  vacio: { padding: "28px 20px", color: "#64748b", fontSize: 15, textAlign: "center" },
+  calHead: { display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 10 },
+  calTitulo: { fontSize: 17, fontWeight: 700, color: "#f1f5f9" },
+  calNav: {
+    background: "#0f172a", border: "1px solid #334155", borderRadius: 6,
+    color: "#94a3b8", cursor: "pointer", padding: "4px 10px", fontSize: 12,
+  },
+  calGrid: { display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 4 },
+  calDiaSemana: { textAlign: "center", fontSize: 11, fontWeight: 700, color: "#64748b", padding: "2px 0" },
+  calDia: {
+    height: 46, background: "#0f172a", border: "1px solid #334155",
+    borderRadius: 8, color: "#f1f5f9", cursor: "pointer", fontSize: 14, fontWeight: 600,
+    display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 2,
+  },
+  calFinde: { color: "#94a3b8", background: "#0b1220" },
+  calPasado: { opacity: 0.45 },
+  calHoy: { border: "1px solid #4ade80" },
+  calSel: { background: "#4361ee", border: "1px solid #818cf8", color: "#fff", opacity: 1 },
+  calBadge: {
+    fontSize: 10, fontWeight: 700, color: "#fbbf24", background: "#422006",
+    borderRadius: 8, padding: "0 6px", lineHeight: "14px",
+  },
+  calBadgeSel: {
+    fontSize: 10, fontWeight: 700, color: "#1e1b4b", background: "#fbbf24",
+    borderRadius: 8, padding: "0 6px", lineHeight: "14px",
+  },
+  calPie: { display: "flex", alignItems: "center", gap: 8, marginTop: 12 },
 };
