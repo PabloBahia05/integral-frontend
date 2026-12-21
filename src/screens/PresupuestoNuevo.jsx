@@ -2069,9 +2069,9 @@ export default function PresupuestoNuevo({
             setListaPrecio(listaPendienteRef.current);
             listaPendienteRef.current = null;
           } else if (!presupuestoInicial) {
-            // Default: "LISTA 3". Se busca por número (no por posición en el
+            // Default: "LISTA 4". Se busca por número (no por posición en el
             // array, que puede venir en cualquier orden desde el backend).
-            // Si por algún motivo no existe una LISTA 3 en la BD, cae a la
+            // Si por algún motivo no existe una LISTA 4 en la BD, cae a la
             // de menor número como antes (para no dejar el selector vacío).
             const porNumero = [...data].sort((a, b) => {
               const na = parseInt(String(a.lista).match(/\d+/)?.[0], 10);
@@ -2079,10 +2079,11 @@ export default function PresupuestoNuevo({
               if (Number.isNaN(na) || Number.isNaN(nb)) return 0;
               return na - nb;
             });
-            const lista3 = porNumero.find(
-              (l) => parseInt(String(l.lista).match(/\d+/)?.[0], 10) === 3,
+            const LISTA_POR_DEFECTO = 4;
+            const listaDefault = porNumero.find(
+              (l) => parseInt(String(l.lista).match(/\d+/)?.[0], 10) === LISTA_POR_DEFECTO,
             );
-            setListaPrecio((lista3 ?? porNumero[0]).lista);
+            setListaPrecio((listaDefault ?? porNumero[0]).lista);
           }
         }
       })
