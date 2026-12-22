@@ -495,6 +495,12 @@ export default function Confirmados({ authFetch, token, onInicio }) {
   const [loading, setLoading] = useState(true);
   const [errorCarga, setErrorCarga] = useState(null);
   const [search, setSearch] = useState("");
+  // Segundo filtro: busca dentro de los ÍTEMS de cada obra (se combina con
+  // `search`). obrasConItem = Set de "numeropres-revision" que tienen un ítem
+  // que coincide; null = sin segundo filtro.
+  const [search2, setSearch2] = useState("");
+  const [obrasConItem, setObrasConItem] = useState(null);
+  const [buscandoItems, setBuscandoItems] = useState(false);
 
   // ── Panel con los ítems de una revisión ────────────────────────────
   const [abierta, setAbierta] = useState(null); // fila de `revisiones`
@@ -630,7 +636,7 @@ export default function Confirmados({ authFetch, token, onInicio }) {
 
   const abrirRevision = (row) => {
     setAbierta(row);
-    setFiltroItems("");
+    setFiltroItems(search2.trim());
     setErrorCampo(null);
     setMostrarNuevo(false);
     setNuevo(NUEVO_VACIO);
@@ -964,16 +970,47 @@ export default function Confirmados({ authFetch, token, onInicio }) {
     setModalRemito(false);
   };
 
+  // ── Segundo filtro: obras con algún ítem que coincide (con debounce) ──
+  useEffect(() => {
+    const q2 = search2.trim();
+    if (!q2) {
+      setObrasConItem(null);
+      setBuscandoItems(false);
+      return;
+    }
+    setBuscandoItems(true);
+    let cancelado = false;
+    const t = setTimeout(() => {
+      authFetch(`${API}/confirmados/buscar-items?q=${encodeURIComponent(q2)}`)
+        .then(async (r) => {
+          const data = await r.json().catch(() => null);
+          if (!r.ok) throw new Error(data?.error || `HTTP ${r.status}`);
+          if (cancelado) return;
+          setObrasConItem(
+            new Set((Array.isArray(data) ? data : []).map((x) => `${x.numeropres}-${x.revision}`)),
+          );
+        })
+        .catch((e) => {
+          console.error(e);
+          if (!cancelado) setObrasConItem(new Set());
+        })
+        .finally(() => { if (!cancelado) setBuscandoItems(false); });
+    }, 350);
+    return () => { cancelado = true; clearTimeout(t); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [search2]);
+
   // ── Filtro de la lista ─────────────────────────────────────────────
 
   const q = search.trim().toLowerCase();
   const filtered = revisiones.filter(
     (r) =>
-      !q ||
-      String(r.numeropres ?? "").toLowerCase().includes(q) ||
-      fmtNumPres(r.numeropres).includes(q) ||
-      String(r.nombre ?? "").toLowerCase().includes(q) ||
-      String(r.direccion ?? "").toLowerCase().includes(q),
+      (!q ||
+        String(r.numeropres ?? "").toLowerCase().includes(q) ||
+        fmtNumPres(r.numeropres).includes(q) ||
+        String(r.nombre ?? "").toLowerCase().includes(q) ||
+        String(r.direccion ?? "").toLowerCase().includes(q)) &&
+      (!obrasConItem || obrasConItem.has(`${r.numeropres}-${r.revision}`)),
   );
   const totalObras = new Set(revisiones.map((r) => r.numeropres)).size;
 
@@ -1368,6 +1405,40 @@ export default function Confirmados({ authFetch, token, onInicio }) {
             color: "#0a3a5c",
           }}
         />
+        <div style={{ position: "relative", display: "flex", alignItems: "center" }}>
+          <input
+            type="text"
+            value={search2}
+            onChange={(e) => setSearch2(e.target.value)}
+            placeholder="➕ y tiene un ítem con..."
+            title="Segundo filtro: muestra solo las obras que además tienen un ítem con este texto (artículo, grupo, color, código, medidas)"
+            style={{
+              padding: "8px 30px 8px 12px",
+              fontSize: 13,
+              fontFamily: FUENTE,
+              border: `1.5px solid ${search2.trim() ? "#4a8ab5" : "#b8d6ef"}`,
+              borderRadius: 4,
+              minWidth: 240,
+              color: "#0a3a5c",
+              background: search2.trim() ? "#eef6fc" : "#fff",
+            }}
+          />
+          {search2 && (
+            <button
+              onClick={() => setSearch2("")}
+              title="Limpiar segundo filtro"
+              style={{
+                position: "absolute", right: 6, background: "transparent", border: "none",
+                cursor: "pointer", color: "#4a8ab5", fontSize: 14, padding: "0 4px",
+              }}
+            >
+              ✕
+            </button>
+          )}
+        </div>
+        {buscandoItems && (
+          <span style={{ fontSize: 12, color: "#8aabb8", fontFamily: FUENTE }}>buscando en ítems…</span>
+        )}
         <button
           onClick={fetchRevisiones}
           title="Volver a cargar la lista"
@@ -1403,7 +1474,9 @@ export default function Confirmados({ authFetch, token, onInicio }) {
         <p style={{ padding: 24, color: "#8aabb8", fontFamily: FUENTE }}>
           {revisiones.length === 0
             ? "Todavía no hay obras confirmadas."
-            : "Ninguna obra coincide con la búsqueda."}
+            : buscandoItems
+              ? "Buscando en los ítems..."
+              : "Ninguna obra coincide con la búsqueda."}
         </p>
       ) : (
         <DataTable

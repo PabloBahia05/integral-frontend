@@ -112,6 +112,57 @@ function ActionBarConBusqueda({ search, onSearch, delay = 250, ...props }) {
   return <ActionBar {...props} search={valor} onSearch={setValor} />;
 }
 
+// ── Segundo filtro (doble filtro) ─────────────────────────────────────────
+// Se combina con el buscador principal: una fila se muestra solo si contiene
+// el texto de los DOS (ej. principal = cliente, este = algo puntual de ese
+// cliente). Mismo debounce que el buscador principal.
+function SegundoFiltro({ valor: valorExterno, onCambio, delay = 250 }) {
+  const [valor, setValor] = useState(valorExterno ?? "");
+
+  useEffect(() => {
+    if (valor === valorExterno) return;
+    const t = setTimeout(() => onCambio(valor), delay);
+    return () => clearTimeout(t);
+  }, [valor, valorExterno, onCambio, delay]);
+
+  useEffect(() => {
+    if (valorExterno === "") setValor("");
+  }, [valorExterno]);
+
+  return (
+    <div style={{ position: "relative", display: "flex", alignItems: "center" }}>
+      <input
+        type="text"
+        value={valor}
+        onChange={(e) => setValor(e.target.value)}
+        placeholder="➕ y además contiene..."
+        title="Segundo filtro: se muestran solo las filas que coinciden con los dos buscadores"
+        style={{
+          padding: "7px 28px 7px 10px",
+          fontSize: 13,
+          border: `1.5px solid ${valor.trim() ? "#4a8ab5" : "#b8d6ef"}`,
+          borderRadius: 4,
+          minWidth: 200,
+          color: "#0a3a5c",
+          background: valor.trim() ? "#eef6fc" : "#fff",
+        }}
+      />
+      {valor && (
+        <button
+          onClick={() => { setValor(""); onCambio(""); }}
+          title="Limpiar segundo filtro"
+          style={{
+            position: "absolute", right: 4, background: "transparent", border: "none",
+            cursor: "pointer", color: "#4a8ab5", fontSize: 14, padding: "0 4px",
+          }}
+        >
+          ✕
+        </button>
+      )}
+    </div>
+  );
+}
+
 // ── Modal de detalle (se abre al clickear el código) ───────────────────────
 //
 // Solo muestra datos que ya vienen en la fila de `produccion` (no pega a
@@ -811,6 +862,7 @@ export default function Produccion({ authFetch, token, onInicio }) {
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
+  const [search2, setSearch2] = useState(""); // segundo filtro (se combina con search)
   const [selected, setSelected] = useState(null);
 
   // Guardado de `modulo` por fila: id de la fila que se está guardando en
@@ -1601,8 +1653,6 @@ export default function Produccion({ authFetch, token, onInicio }) {
     return grupoDe(r) === grupoActivo;
   };
 
-  const q = search.toLowerCase();
-  const qSimil = codSimil(search);
   // Texto del código de producción elegido en cada fila (código + descripción),
   // tomado de la tabla de códigos por `codigo_produccion_id`: así el buscador
   // lo encuentra aunque `row.modulo` (texto guardado en la fila) esté
@@ -1613,25 +1663,32 @@ export default function Produccion({ authFetch, token, onInicio }) {
       `${o.codigo ?? ""} ${o.descripcion ?? ""}`.toLowerCase(),
     ]),
   );
+  // ¿La fila contiene este texto en alguna de sus columnas? (vacío = sí)
+  const coincide = (r, texto) => {
+    const q = String(texto ?? "").trim().toLowerCase();
+    if (!q) return true;
+    const qSimil = codSimil(q);
+    return (
+      (r.codpro ?? "").toLowerCase().includes(q) ||
+      (qSimil !== "" && codSimil(r.codpro).includes(qSimil)) ||
+      (r.codartint ?? "").toLowerCase().includes(q) ||
+      (textoCodigoPorId.get(String(r.codigo_produccion_id)) ?? "").includes(q) ||
+      (r.cliente_nombre ?? "").toLowerCase().includes(q) ||
+      String(r.numeropres ?? "").includes(q) ||
+      (r.grupo ?? "").toLowerCase().includes(q) ||
+      (r.producto ?? "").toLowerCase().includes(q) ||
+      (r.modulo ?? "").toLowerCase().includes(q) ||
+      (r.color ? nombreMelamina(r.color) : "").toLowerCase().includes(q) ||
+      (r.subcodigo ?? "").toLowerCase().includes(q) ||
+      (r.OP ?? "").toLowerCase().includes(q) ||
+      (r.USPER ?? "").toLowerCase().includes(q) ||
+      (r.USARM ?? "").toLowerCase().includes(q) ||
+      (r.USDES ?? "").toLowerCase().includes(q)
+    );
+  };
+  // Doble filtro: la fila tiene que coincidir con el buscador principal Y con el segundo
   const filtered = rows.filter(
-    (r) =>
-      cumpleEtapa(r) &&
-      cumpleGrupo(r) &&
-      ((r.codpro ?? "").toLowerCase().includes(q) ||
-        (qSimil !== "" && codSimil(r.codpro).includes(qSimil)) ||
-        (r.codartint ?? "").toLowerCase().includes(q) ||
-        (textoCodigoPorId.get(String(r.codigo_produccion_id)) ?? "").includes(q) ||
-        (r.cliente_nombre ?? "").toLowerCase().includes(q) ||
-        String(r.numeropres ?? "").includes(q) ||
-        (r.grupo ?? "").toLowerCase().includes(q) ||
-        (r.producto ?? "").toLowerCase().includes(q) ||
-        (r.modulo ?? "").toLowerCase().includes(q) ||
-        (r.color ? nombreMelamina(r.color) : "").toLowerCase().includes(q) ||
-        (r.subcodigo ?? "").toLowerCase().includes(q) ||
-        (r.OP ?? "").toLowerCase().includes(q) ||
-        (r.USPER ?? "").toLowerCase().includes(q) ||
-        (r.USARM ?? "").toLowerCase().includes(q) ||
-        (r.USDES ?? "").toLowerCase().includes(q)),
+    (r) => cumpleEtapa(r) && cumpleGrupo(r) && coincide(r, search) && coincide(r, search2),
   );
 
   const pendientes = rows.filter((r) => !r.modulo || !r.modulo.trim()).length;
@@ -2318,6 +2375,7 @@ export default function Produccion({ authFetch, token, onInicio }) {
           search={search}
           onSearch={setSearch}
         />
+        <SegundoFiltro valor={search2} onCambio={setSearch2} />
       </div>
 
       {loading ? (
