@@ -968,6 +968,15 @@ export default function Proveedores({
               </label>
             </div>
 
+            {/* Cuentas bancarias (tabla proveedor_cuentas) */}
+            {modal === "editar" && selected?.id ? (
+              <CuentasBancarias proveedorId={selected.id} token={token} api={API} />
+            ) : (
+              <div style={{ marginTop: "1.5rem", fontSize: "0.8rem", color: "#64748b" }}>
+                🏦 Las cuentas bancarias se cargan después de crear el proveedor (entrando a editarlo).
+              </div>
+            )}
+
             <div
               style={{
                 display: "flex",
@@ -1122,6 +1131,269 @@ export default function Proveedores({
             </div>
           </div>
         </div>
+      )}
+    </div>
+  );
+}
+
+// ── Cuentas bancarias del proveedor ─────────────────────────────────────────
+// Lista + alta/edición/baja de las cuentas de un proveedor ya guardado.
+// Backend: proveedores/proveedor-cuentas.routes.js (tabla proveedor_cuentas).
+// Cada cuenta se guarda al apretar "Guardar cuenta", independiente del botón
+// "Guardar cambios" del proveedor.
+const CUENTA_VACIA = {
+  banco: "", titular: "", cuit_titular: "", tipo_cuenta: "Caja de ahorro",
+  moneda: "ARS", numero_cuenta: "", cbu: "", alias: "", principal: false, observaciones: "",
+};
+const TIPOS_CUENTA = ["Caja de ahorro", "Cuenta corriente", "Cuenta virtual (CVU)"];
+
+function CuentasBancarias({ proveedorId, token, api }) {
+  const [cuentas, setCuentas] = useState([]);
+  const [cargando, setCargando] = useState(true);
+  const [editando, setEditando] = useState(null); // null | "nueva" | id de la cuenta
+  const [form, setForm] = useState(CUENTA_VACIA);
+  const [guardando, setGuardando] = useState(false);
+  const [error, setError] = useState(null);
+  const [copiado, setCopiado] = useState(null);
+
+  const headers = {
+    "Content-Type": "application/json",
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  };
+
+  const cargar = async () => {
+    setCargando(true);
+    try {
+      const r = await fetch(`${api}/proveedores/${proveedorId}/cuentas`, { headers });
+      const data = await r.json().catch(() => []);
+      if (!r.ok) throw new Error(data?.error || `HTTP ${r.status}`);
+      setCuentas(Array.isArray(data) ? data : []);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setCargando(false);
+    }
+  };
+
+  useEffect(() => {
+    setEditando(null);
+    setError(null);
+    cargar();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [proveedorId]);
+
+  const nueva = () => {
+    setForm({ ...CUENTA_VACIA, principal: cuentas.length === 0 });
+    setEditando("nueva");
+    setError(null);
+  };
+  const editar = (c) => {
+    const f = { ...CUENTA_VACIA };
+    Object.keys(CUENTA_VACIA).forEach((k) => { if (c[k] != null) f[k] = c[k]; });
+    f.principal = !!c.principal;
+    setForm(f);
+    setEditando(c.id);
+    setError(null);
+  };
+  const cambiar = (e) => {
+    const { name, value, type, checked } = e.target;
+    setForm((f) => ({ ...f, [name]: type === "checkbox" ? checked : value }));
+  };
+
+  const guardar = async () => {
+    const cbu = String(form.cbu || "").replace(/\D/g, "");
+    if (!cbu && !form.alias.trim() && !form.numero_cuenta.trim())
+      return setError("Cargá al menos CBU/CVU, alias o número de cuenta.");
+    if (cbu && cbu.length !== 22) return setError("El CBU/CVU debe tener 22 dígitos.");
+    setGuardando(true);
+    setError(null);
+    try {
+      const esNueva = editando === "nueva";
+      const r = await fetch(
+        esNueva ? `${api}/proveedores/${proveedorId}/cuentas` : `${api}/proveedor-cuentas/${editando}`,
+        { method: esNueva ? "POST" : "PUT", headers, body: JSON.stringify({ ...form, cbu }) },
+      );
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data?.error || "No se pudo guardar la cuenta");
+      setEditando(null);
+      await cargar();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setGuardando(false);
+    }
+  };
+
+  const borrar = async (c) => {
+    if (!window.confirm(`¿Borrar la cuenta ${c.banco || ""} ${c.alias || c.cbu || ""}?`)) return;
+    try {
+      const r = await fetch(`${api}/proveedor-cuentas/${c.id}`, { method: "DELETE", headers });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data?.error || "No se pudo borrar la cuenta");
+      if (editando === c.id) setEditando(null);
+      await cargar();
+    } catch (e) {
+      setError(e.message);
+    }
+  };
+
+  const copiar = async (texto, clave) => {
+    try {
+      await navigator.clipboard.writeText(texto);
+      setCopiado(clave);
+      setTimeout(() => setCopiado(null), 1500);
+    } catch {}
+  };
+
+  const est = {
+    caja: {
+      marginTop: "1.5rem", paddingTop: "1rem", borderTop: "1px solid #1e3a5f",
+    },
+    titulo: { fontSize: "0.95rem", fontWeight: 700, color: "#e2e8f0", margin: 0 },
+    tarjeta: {
+      background: "#0f1f38", border: "1px solid #1e3a5f", borderRadius: 10,
+      padding: "0.75rem 0.9rem", marginTop: "0.6rem",
+    },
+    label: { display: "flex", flexDirection: "column", gap: "0.3rem", fontSize: "0.75rem", color: "#94a3b8" },
+    input: {
+      background: "#0f1f38", border: "1px solid #1e3a5f", borderRadius: 8,
+      padding: "0.5rem 0.7rem", color: "#e2e8f0", fontSize: "0.875rem", outline: "none",
+    },
+    btn: {
+      background: "transparent", border: "1px solid #1e3a5f", color: "#94a3b8",
+      borderRadius: 8, padding: "0.35rem 0.8rem", fontSize: "0.8rem", cursor: "pointer",
+    },
+    btnPrim: {
+      background: "#2563eb", border: "none", color: "#fff", borderRadius: 8,
+      padding: "0.45rem 1rem", fontSize: "0.8rem", fontWeight: 600, cursor: "pointer",
+    },
+    dato: { fontSize: "0.8rem", color: "#cbd5e1", display: "flex", gap: 6, alignItems: "center" },
+    etiqueta: { color: "#64748b", minWidth: 62 },
+  };
+
+  const Copiable = ({ etiqueta, valor, clave }) =>
+    valor ? (
+      <div style={est.dato}>
+        <span style={est.etiqueta}>{etiqueta}</span>
+        <span style={{ fontFamily: "monospace", color: "#e2e8f0" }}>{valor}</span>
+        <button type="button" style={{ ...est.btn, padding: "0 6px", fontSize: "0.7rem" }}
+          onClick={() => copiar(valor, clave)} title="Copiar">
+          {copiado === clave ? "✓" : "⧉"}
+        </button>
+      </div>
+    ) : null;
+
+  const formulario = (
+    <div style={{ ...est.tarjeta, borderColor: "#2563eb" }}>
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.7rem" }}>
+        <label style={est.label}>Banco
+          <input style={est.input} name="banco" value={form.banco} onChange={cambiar} placeholder="Ej.: Banco Nación" />
+        </label>
+        <label style={est.label}>Tipo de cuenta
+          <select style={est.input} name="tipo_cuenta" value={form.tipo_cuenta} onChange={cambiar}>
+            {TIPOS_CUENTA.map((t) => <option key={t} value={t}>{t}</option>)}
+          </select>
+        </label>
+        <label style={est.label}>Titular
+          <input style={est.input} name="titular" value={form.titular} onChange={cambiar} />
+        </label>
+        <label style={est.label}>CUIT del titular
+          <input style={est.input} name="cuit_titular" value={form.cuit_titular} onChange={cambiar} placeholder="20-12345678-9" />
+        </label>
+        <label style={{ ...est.label, gridColumn: "1 / -1" }}>CBU / CVU (22 dígitos)
+          <input style={{ ...est.input, fontFamily: "monospace" }} name="cbu" value={form.cbu} onChange={cambiar} maxLength={30} />
+        </label>
+        <label style={est.label}>Alias
+          <input style={est.input} name="alias" value={form.alias} onChange={cambiar} placeholder="nombre.alias.banco" />
+        </label>
+        <label style={est.label}>N° de cuenta
+          <input style={est.input} name="numero_cuenta" value={form.numero_cuenta} onChange={cambiar} />
+        </label>
+        <label style={est.label}>Moneda
+          <select style={est.input} name="moneda" value={form.moneda} onChange={cambiar}>
+            <option value="ARS">Pesos (ARS)</option>
+            <option value="USD">Dólares (USD)</option>
+          </select>
+        </label>
+        <label style={{ ...est.label, flexDirection: "row", alignItems: "center", gap: 8, marginTop: 18 }}>
+          <input type="checkbox" name="principal" checked={!!form.principal} onChange={cambiar} />
+          Cuenta principal
+        </label>
+        <label style={{ ...est.label, gridColumn: "1 / -1" }}>Observaciones
+          <input style={est.input} name="observaciones" value={form.observaciones} onChange={cambiar} />
+        </label>
+      </div>
+      <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: "0.8rem" }}>
+        <button type="button" style={est.btn} onClick={() => { setEditando(null); setError(null); }}>Cancelar</button>
+        <button type="button" style={{ ...est.btnPrim, opacity: guardando ? 0.6 : 1 }} disabled={guardando} onClick={guardar}>
+          {guardando ? "Guardando..." : "Guardar cuenta"}
+        </button>
+      </div>
+    </div>
+  );
+
+  return (
+    <div style={est.caja}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+        <h3 style={est.titulo}>🏦 Cuentas bancarias</h3>
+        {editando === null && (
+          <button type="button" style={est.btn} onClick={nueva}>+ Agregar cuenta</button>
+        )}
+      </div>
+
+      {error && (
+        <div style={{ marginTop: "0.6rem", fontSize: "0.8rem", color: "#fca5a5" }}>⚠️ {error}</div>
+      )}
+
+      {editando === "nueva" && formulario}
+
+      {cargando ? (
+        <div style={{ marginTop: "0.6rem", fontSize: "0.8rem", color: "#64748b" }}>Cargando cuentas...</div>
+      ) : cuentas.length === 0 && editando !== "nueva" ? (
+        <div style={{ marginTop: "0.6rem", fontSize: "0.8rem", color: "#64748b" }}>Sin cuentas cargadas.</div>
+      ) : (
+        cuentas.map((c) =>
+          editando === c.id ? (
+            <div key={c.id}>{formulario}</div>
+          ) : (
+            <div key={c.id} style={est.tarjeta}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
+                <div style={{ fontSize: "0.875rem", fontWeight: 600, color: "#e2e8f0" }}>
+                  {c.banco || "Banco sin nombre"}
+                  <span style={{ fontWeight: 400, color: "#64748b" }}>
+                    {" "}· {c.tipo_cuenta || "—"} · {c.moneda || "ARS"}
+                  </span>
+                  {!!c.principal && (
+                    <span style={{
+                      marginLeft: 8, fontSize: "0.7rem", color: "#4ade80", border: "1px solid #166534",
+                      borderRadius: 6, padding: "1px 6px",
+                    }}>principal</span>
+                  )}
+                </div>
+                <div style={{ display: "flex", gap: 6 }}>
+                  <button type="button" style={est.btn} onClick={() => editar(c)} disabled={editando !== null}>✏️</button>
+                  <button type="button" style={{ ...est.btn, color: "#fca5a5" }} onClick={() => borrar(c)}>🗑</button>
+                </div>
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 3, marginTop: 6 }}>
+                {(c.titular || c.cuit_titular) && (
+                  <div style={est.dato}>
+                    <span style={est.etiqueta}>Titular</span>
+                    {[c.titular, c.cuit_titular].filter(Boolean).join(" · ")}
+                  </div>
+                )}
+                <Copiable etiqueta="CBU/CVU" valor={c.cbu} clave={`cbu${c.id}`} />
+                <Copiable etiqueta="Alias" valor={c.alias} clave={`alias${c.id}`} />
+                <Copiable etiqueta="N° cuenta" valor={c.numero_cuenta} clave={`num${c.id}`} />
+                {c.observaciones && (
+                  <div style={{ ...est.dato, color: "#94a3b8" }}>
+                    <span style={est.etiqueta}>Obs.</span>{c.observaciones}
+                  </div>
+                )}
+              </div>
+            </div>
+          ),
+        )
       )}
     </div>
   );
